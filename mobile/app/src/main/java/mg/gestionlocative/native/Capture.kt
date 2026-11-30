@@ -9,6 +9,7 @@ import android.os.ext.SdkExtensions
 import android.provider.MediaStore
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
@@ -16,6 +17,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -30,6 +32,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import mg.gestionlocative.MainActivity
 import mg.gestionlocative.core.Attachment
+import mg.gestionlocative.sdui.ActionButton
+import mg.gestionlocative.sdui.ButtonHeight
+import mg.gestionlocative.sdui.FieldBorder
+import mg.gestionlocative.sdui.FieldShape
 
 @Composable
 internal fun PhotoPicker(label: String, current: Attachment?, change: (Attachment?) -> Unit) {
@@ -83,9 +89,9 @@ internal fun PhotoPicker(label: String, current: Attachment?, change: (Attachmen
         context.listenForPhoto(picker) { listener(it) }
         onDispose { context.stopListeningForPhoto(picker) }
     }
-    Text(label)
+    Text(label, style = MaterialTheme.typography.labelLarge)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(enabled = !importing, onClick = {
+        ActionButton("Prendre une photo", "secondary", !importing, Modifier.weight(1f)) {
             failure = false
             var capture: File? = null
             try {
@@ -102,8 +108,8 @@ internal fun PhotoPicker(label: String, current: Attachment?, change: (Attachmen
                 capture?.delete()
                 failure = true
             }
-        }) { Text("Prendre une photo") }
-        OutlinedButton(enabled = !importing, onClick = {
+        }
+        ActionButton("Choisir", "secondary", !importing, Modifier.weight(1f)) {
             failure = false
             try {
                 val documents = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
@@ -122,9 +128,11 @@ internal fun PhotoPicker(label: String, current: Attachment?, change: (Attachmen
             } catch (_: Exception) {
                 failure = true
             }
-        }) { Text("Choisir") }
+        }
     }
-    if (current != null) TextButton(onClick = { change(null) }) { Text("Retirer la photo") }
+    if (current != null) TextButton(onClick = { change(null) }, modifier = Modifier.heightIn(min = ButtonHeight)) {
+        Text("Retirer la photo")
+    }
     if (failure) Text("Impossible d’ouvrir la photo.", color = MaterialTheme.colorScheme.error)
 }
 
@@ -136,8 +144,9 @@ internal fun SignaturePad(label: String, current: Attachment?, change: (Attachme
     var size by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
     var failure by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
-    Text(label)
-    Canvas(Modifier.fillMaxWidth().height(150.dp).background(Color.White).pointerInput(Unit) {
+    Text(label, style = MaterialTheme.typography.labelLarge)
+    Canvas(Modifier.fillMaxWidth().height(150.dp).clip(FieldShape).background(Color.White)
+        .border(1.dp, FieldBorder, FieldShape).pointerInput(Unit) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
             down.consume()
@@ -159,9 +168,12 @@ internal fun SignaturePad(label: String, current: Attachment?, change: (Attachme
             stroke.zipWithNext().forEach { (a, b) -> drawLine(Color.Black, a, b, 4f, StrokeCap.Round) }
         }
     }
-    Row {
-        TextButton(enabled = !saving, onClick = { strokes.clear(); change(null) }) { Text("Effacer") }
-        OutlinedButton(enabled = strokes.isNotEmpty() && !saving, onClick = {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        TextButton(enabled = !saving, modifier = Modifier.heightIn(min = ButtonHeight), onClick = {
+            strokes.clear()
+            change(null)
+        }) { Text("Effacer") }
+        ActionButton("Valider la signature", "secondary", strokes.isNotEmpty() && !saving, Modifier.weight(1f)) {
             val snapshot = strokes.toList()
             val dimensions = size
             failure = false
@@ -200,7 +212,7 @@ internal fun SignaturePad(label: String, current: Attachment?, change: (Attachme
                     saving = false
                 }
             }
-        }) { Text("Valider la signature") }
+        }
     }
     if (current != null) Text("Signature jointe.")
     if (failure) Text("Impossible d’enregistrer la signature.", color = MaterialTheme.colorScheme.error)

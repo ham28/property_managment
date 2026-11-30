@@ -1,0 +1,99 @@
+{
+  "schema_version": 1,
+  "screen": "loyers",
+  "title": "Loyers",
+  "navigation": {
+    "type": "tabs",
+    "items": [
+      {
+        "label": "Biens",
+        "icon": "home",
+        "target": "/api/ui/biens"
+      },
+      {
+        "label": "Loyers",
+        "icon": "money",
+        "target": "/api/ui/loyers"
+      },
+      {
+        "label": "Compte",
+        "icon": "user",
+        "target": "/api/ui/compte"
+      }
+    ]
+  },
+  "elements": [
+    {
+      "type": "text",
+      "value": "À valider · 1",
+      "variant": "label"
+    },
+    {
+      "type": "container",
+      "children": [
+        {
+          "type": "card",
+          "title": "Hery Rakoto · Décembre 2026",
+          "amount": "650 000 Ar",
+          "lines": [
+            "Espèces · déclaré le 05/12"
+          ],
+          "buttons": [
+            {
+              "type": "button",
+              "label": "Refuser",
+              "variant": "secondary",
+              "action": {
+                "type": "navigate",
+                "target": "/api/ui/paiements/1/refuser"
+              }
+            }
+          ]
+        },
+        {
+          "type": "form",
+          "id": "confirmation",
+          "fields": [],
+          "submit": {
+            "label": "Confirmer",
+            "endpoint": "/mock/confirmation",
+            "method": "POST",
+            "offline_queue": false
+          }
+        }
+      ]
+    },
+    {
+      "type": "text",
+      "value": "En retard · 1",
+      "variant": "label"
+    },
+    {
+      "type": "card",
+      "title": "Maison Antsirabe",
+      "lines": [
+        "450 000 Ar · 2 jours de retard"
+      ],
+      "badge": {
+        "label": "En retard",
+        "tone": "error"
+      }
+    },
+    {
+      "type": "text",
+      "value": "À jour",
+      "variant": "label"
+    },
+    {
+      "type": "card",
+      "title": "Novembre 2026",
+      "lines": [
+        "650 000 Ar"
+      ],
+      "badge": {
+        "label": "Payé",
+        "tone": "success"
+      }
+    }
+  ]
+}

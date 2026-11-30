@@ -1,14 +1,20 @@
 package mg.gestionlocative.sdui
 
 import android.app.DatePickerDialog
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import java.util.Calendar
@@ -19,150 +25,259 @@ import kotlinx.serialization.json.*
 import mg.gestionlocative.core.Attachment
 import mg.gestionlocative.core.Submission
 
-private val fieldTypes = setOf("text", "number", "date", "select", "textarea", "phone", "password")
-private val captureTypes = setOf("photo_picker", "signature_pad")
-
 @Composable
 internal fun RenderForm(node: JsonObject, context: RenderContext, captures: ScreenAttachments) {
     val submit = node.obj("submit") ?: return
     val endpoint = submit.string("endpoint") ?: return
     val method = submit.string("method")?.takeIf { it == "POST" || it == "PUT" } ?: return
-    val fields = node.objects("fields").filter {
-        !it.string("key").isNullOrBlank() && (it.type() in fieldTypes || it.type() in captureTypes)
-    }
-    val values = remember { mutableStateMapOf<String, String>() }
-    val files = remember { mutableStateMapOf<String, Attachment>() }
-    var errors by remember { mutableStateOf(emptyMap<String, String>()) }
-    var message by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
+    val fields = node.formFields()
+    val inputs = fields.inputFields()
+    val values = remember(endpoint) { mutableStateMapOf<String, String>() }
+    val files = remember(endpoint) { mutableStateMapOf<String, Attachment>() }
+    var errors by remember(endpoint) { mutableStateOf(emptyMap<String, String>()) }
+    var message by remember(endpoint) { mutableStateOf("") }
+    var busy by remember(endpoint) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val focus = LocalFocusManager.current
+    val fieldKeys = inputs.mapNotNull { it.string("key") }.toSet()
+    val captureKeys = captures.fields.mapNotNull { it.string("key") }.toSet() - fieldKeys
 
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        fields.forEach { field ->
+    fun value(field: JsonObject) = values[field.string("key")] ?: field.string("value").orEmpty()
+
+    fun send() {
+        if (busy) return
+        val attachments = captures.files.toMap().filterKeys { it in captureKeys } + files
+        errors = inputs.mapNotNull { field ->
             val name = requireNotNull(field.string("key"))
-            key(name) {
-                if (field.type() in captureTypes) {
-                    CaptureField(field, files[name], errors[name]) { file ->
-                        if (file == null) files.remove(name) else files[name] = file
-                        errors = errors - name
-                    }
-                } else {
-                    Input(
-                        field, values[name] ?: field.string("value").orEmpty(), errors[name],
-                    ) { value ->
-                        values[name] = value
-                        errors = errors - name
-                    }
+            val raw = value(field)
+            val missing = when (field.type()) {
+                in captureTypes -> name !in attachments
+                "switch" -> false
+                else -> raw.isBlank()
+            }
+            when {
+                field.flag("required") && missing -> name to "Ce champ est obligatoire."
+                !missing && field.type() == "money" && parseMoney(raw) == null -> name to "Saisissez un montant entier."
+                !missing && field.type() == "number" && raw.toBigDecimalOrNull() == null -> name to "Saisissez un nombre valide."
+                else -> null
+            }
+        }.toMap()
+        captures.errors.clear()
+        captures.fields.forEach { field ->
+            val name = field.string("key")
+            if (name != null && name in captureKeys && field.flag("required") && name !in attachments) {
+                captures.errors[name] = "Ce champ est obligatoire."
+            }
+        }
+        message = ""
+        if (errors.isNotEmpty() || captures.errors.isNotEmpty()) return
+        val payload = buildJsonObject {
+            inputs.filter { it.type() !in captureTypes }.forEach { field ->
+                put(requireNotNull(field.string("key")), field.inputValue(value(field)))
+            }
+        }
+        focus.clearFocus()
+        busy = true
+        scope.launch {
+            try {
+                val result = context.submit(Submission(endpoint, method, payload, attachments), submit.flag("offline_queue"))
+                message = result.message
+                errors = result.errors
+                captures.errors.putAll(errors.filterKeys { it in captureKeys })
+                context.finish(result)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                message = "Impossible d’envoyer le formulaire."
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    val cancel = node.obj("cancel")?.string("label")
+    val controls: @Composable () -> Unit = {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            ActionButton(submit.string("label").orEmpty(), submit.string("tone"), !busy, click = ::send)
+            if (cancel != null) ActionButton(cancel, "secondary", !busy) { context.act(Action.Back) }
+        }
+    }
+
+    @Composable
+    fun RenderInput(field: JsonObject) {
+        val name = requireNotNull(field.string("key"))
+        key(name) {
+            if (field.type() in captureTypes) {
+                CaptureField(field, files[name], errors[name]) { file ->
+                    if (file == null) files.remove(name) else files[name] = file
+                    errors = errors - name
+                }
+            } else {
+                Input(field, value(field), errors[name]) { raw ->
+                    values[name] = raw
+                    errors = errors - name
                 }
             }
         }
-        val fieldKeys = fields.mapNotNull { it.string("key") }.toSet()
-        val captureKeys = captures.fields.mapNotNull { it.string("key") }.toSet() - fieldKeys
-        errors.filterKeys { it !in fieldKeys && it !in captureKeys }.values.forEach {
-            Text(it, color = MaterialTheme.colorScheme.error)
-        }
-        if (message.isNotEmpty()) Text(message)
-        Button(enabled = !busy, onClick = {
-            val attachments = captures.files.toMap().filterKeys { it in captureKeys } + files
-            val inputs = buildJsonObject {
-                fields.filter { it.type() in fieldTypes }.forEach { field ->
-                    val name = requireNotNull(field.string("key"))
-                    val value = values[name] ?: field.string("value").orEmpty()
-                    val number = if (field.type() == "number") value.toBigDecimalOrNull() else null
-                    val selected = if (field.type() == "select") field.objects("options")
-                        .firstOrNull { it.string("value") == value }?.get("value") else null
-                    put(name, selected ?: number?.let(::JsonPrimitive) ?: JsonPrimitive(value))
-                }
-            }
-            errors = fields.mapNotNull { field ->
-                val name = requireNotNull(field.string("key"))
-                val missing = if (field.type() in captureTypes) name !in attachments else inputs.string(name).isNullOrBlank()
-                when {
-                    field.flag("required") && missing -> name to "Ce champ est obligatoire."
-                    field.type() == "number" && !missing && inputs.string(name)?.toBigDecimalOrNull() == null ->
-                        name to "Saisissez un nombre valide."
-                    else -> null
-                }
-            }.toMap()
-            captures.errors.clear()
-            captures.fields.forEach { field ->
-                val name = field.string("key")
-                if (name != null && name in captureKeys && field.flag("required") && name !in attachments) {
-                    captures.errors[name] = "Ce champ est obligatoire."
-                }
-            }
-            message = ""
-            if (errors.isEmpty() && captures.errors.isEmpty()) {
-                busy = true
-                scope.launch {
-                    try {
-                        val result = context.submit(Submission(endpoint, method, inputs, attachments), submit.flag("offline_queue"))
-                        message = result.message
-                        errors = result.errors
-                        captures.errors.putAll(errors.filterKeys { it in captureKeys })
-                        context.finish(result)
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        message = "Impossible d’envoyer le formulaire."
-                    } finally {
-                        busy = false
+    }
+
+    if (fields.isNotEmpty() || errors.isNotEmpty() || message.isNotEmpty()) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(FieldGap)) {
+            fields.forEach { field ->
+                when (field.type()) {
+                    "row" -> Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        field.rowFields().forEach { child ->
+                            Box(Modifier.weight(1f)) { RenderInput(child) }
+                        }
                     }
+                    "chips" -> Chips(field) { item ->
+                        fillChip(inputs, field, item, values)?.let { errors = errors - it }
+                    }
+                    else -> RenderInput(field)
                 }
             }
-        }) { Text(submit.string("label").orEmpty()) }
+            errors.filterKeys { it !in fieldKeys && it !in captureKeys }.values.forEach { FieldMessage(it, null) }
+            if (message.isNotEmpty()) Text(message)
+        }
+    }
+    if (context.pinForms || cancel != null) {
+        val latest by rememberUpdatedState(controls)
+        val slot = node.string("id") + "|" + endpoint
+        DisposableEffect(context.footer, slot) {
+            context.footer.forms[slot] = { latest() }
+            onDispose { context.footer.forms.remove(slot) }
+        }
+    } else {
+        controls()
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun Chips(node: JsonObject, fill: (String) -> Unit) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        node.labels("items").forEach { item ->
+            AssistChip(onClick = { fill(item) }, label = { Text(item) },
+                modifier = Modifier.heightIn(min = 48.dp), shape = FieldShape)
+        }
+    }
+}
+
+@Composable
+internal fun FieldMessage(error: String?, hint: String?) {
+    (error ?: hint)?.let {
+        Text(it, color = if (error == null) SecondaryText else MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodySmall)
     }
 }
 
 @Composable
 private fun Input(field: JsonObject, value: String, error: String?, change: (String) -> Unit) {
+    val kind = field.type()
     val label = field.string("label").orEmpty() + if (field.flag("required")) " *" else ""
     val hint = field.string("hint")
-    val support: (@Composable () -> Unit)? = (error ?: hint)?.let { message -> { Text(message) } }
-    when (field.type()) {
-        "select" -> {
-            var expanded by remember { mutableStateOf(false) }
-            val options = field.objects("options")
-            val selection = options.firstOrNull { it.string("value") == value }?.string("label")
-            Text(label)
-            Box {
-                OutlinedButton(onClick = { expanded = true }) { Text(selection ?: "Choisir") }
-                DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                    options.forEach { option ->
-                        DropdownMenuItem(text = { Text(option.string("label").orEmpty()) }, onClick = {
-                            option.string("value")?.let(change)
-                            expanded = false
-                        })
+    val placeholder = field.string("placeholder")
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (kind == "switch") {
+            Row(Modifier.fillMaxWidth().heightIn(min = FieldHeight), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(label, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+                Switch(checked = value == "true", onCheckedChange = { change(it.toString()) })
+            }
+        } else {
+            Text(label, style = MaterialTheme.typography.labelLarge)
+            when (kind) {
+                "select" -> {
+                    var expanded by remember { mutableStateOf(false) }
+                    val options = field.objects("options")
+                    val selection = options.firstOrNull { it.string("value") == value }?.string("label")
+                    Box(Modifier.fillMaxWidth()) {
+                        PickerButton(selection, placeholder ?: "Choisir", error) { expanded = true }
+                        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                            options.forEach { option ->
+                                val key = option.string("value")
+                                if (key != null) DropdownMenuItem(text = { Text(option.string("label").orEmpty()) },
+                                    onClick = { change(key); expanded = false })
+                            }
+                        }
                     }
                 }
+                "date" -> {
+                    val android = LocalContext.current
+                    val parts = value.split("-")
+                    val display = value.takeIf { it.isNotBlank() }?.let {
+                        if (parts.size == 3) parts.reversed().joinToString("/") else value
+                    }
+                    PickerButton(display, placeholder ?: "Choisir une date", error) {
+                        val now = Calendar.getInstance()
+                        DatePickerDialog(android, { _, year, month, day ->
+                            change(String.format(Locale.ROOT, "%04d-%02d-%02d", year, month + 1, day))
+                        }, parts.getOrNull(0)?.toIntOrNull() ?: now.get(Calendar.YEAR),
+                            parts.getOrNull(1)?.toIntOrNull()?.minus(1) ?: now.get(Calendar.MONTH),
+                            parts.getOrNull(2)?.toIntOrNull() ?: now.get(Calendar.DAY_OF_MONTH)).show()
+                    }
+                }
+                else -> {
+                    var showPassword by remember { mutableStateOf(false) }
+                    val toggle: (@Composable () -> Unit)? = if (kind == "password") {
+                        {
+                            IconButton(onClick = { showPassword = !showPassword }) {
+                                Icon(requireNotNull(icon(if (showPassword) "eye-off" else "eye")),
+                                    if (showPassword) "Masquer le mot de passe" else "Afficher le mot de passe")
+                            }
+                        }
+                    } else null
+                    OutlinedTextField(
+                        value = if (kind == "money") compactMoney(value) else value,
+                        onValueChange = { change(if (kind == "money") compactMoney(it) else it) },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = FieldHeight),
+                        isError = error != null, shape = FieldShape, trailingIcon = toggle,
+                        placeholder = placeholder?.let { { Text(it, color = SecondaryText) } },
+                        singleLine = kind != "textarea", minLines = if (kind == "textarea") 3 else 1,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                            focusedContainerColor = MaterialTheme.colorScheme.surface,
+                            errorContainerColor = MaterialTheme.colorScheme.surface,
+                            unfocusedBorderColor = FieldBorder
+                        ),
+                        visualTransformation = when {
+                            kind == "password" && !showPassword -> PasswordVisualTransformation()
+                            kind == "money" -> MoneyTransformation
+                            else -> VisualTransformation.None
+                        },
+                        keyboardOptions = KeyboardOptions(keyboardType = when (kind) {
+                            "number" -> KeyboardType.Decimal
+                            "money" -> KeyboardType.Number
+                            "phone" -> KeyboardType.Phone
+                            "password" -> KeyboardType.Password
+                            else -> KeyboardType.Text
+                        })
+                    )
+                }
             }
-            (error ?: hint)?.let { Text(it, color = if (error == null) LocalContentColor.current else MaterialTheme.colorScheme.error) }
         }
-        "date" -> {
-            val android = LocalContext.current
-            Text(label)
-            OutlinedButton(onClick = {
-                val now = Calendar.getInstance()
-                val parts = value.split("-").mapNotNull { it.toIntOrNull() }
-                DatePickerDialog(android, { _, year, month, day ->
-                    change(String.format(Locale.ROOT, "%04d-%02d-%02d", year, month + 1, day))
-                }, parts.getOrNull(0) ?: now.get(Calendar.YEAR),
-                    parts.getOrNull(1)?.minus(1) ?: now.get(Calendar.MONTH),
-                    parts.getOrNull(2) ?: now.get(Calendar.DAY_OF_MONTH)).show()
-            }) { Text(value.ifBlank { "Choisir une date" }) }
-            (error ?: hint)?.let { Text(it, color = if (error == null) LocalContentColor.current else MaterialTheme.colorScheme.error) }
-        }
-        else -> OutlinedTextField(
-            value = value, onValueChange = change, modifier = Modifier.fillMaxWidth(),
-            label = { Text(label) }, isError = error != null, supportingText = support,
-            singleLine = field.type() != "textarea",
-            visualTransformation = if (field.type() == "password") PasswordVisualTransformation() else VisualTransformation.None,
-            keyboardOptions = KeyboardOptions(keyboardType = when (field.type()) {
-                "number" -> KeyboardType.Decimal
-                "phone" -> KeyboardType.Phone
-                "password" -> KeyboardType.Password
-                else -> KeyboardType.Text
-            })
-        )
+        FieldMessage(error, hint)
     }
+}
+
+@Composable
+private fun PickerButton(value: String?, placeholder: String, error: String?, click: () -> Unit) {
+    Surface(
+        onClick = click, modifier = Modifier.fillMaxWidth().heightIn(min = FieldHeight),
+        shape = FieldShape, color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, if (error != null) MaterialTheme.colorScheme.error else FieldBorder)
+    ) {
+        Box(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), contentAlignment = Alignment.CenterStart) {
+            Text(value ?: placeholder, color = if (value == null) SecondaryText else LocalContentColor.current)
+        }
+    }
+}
+
+private val MoneyTransformation = VisualTransformation { text ->
+    val formatted = formatMoney(text.text)
+    val positions = formatted.indices.filter { formatted[it] != ' ' }
+    TransformedText(AnnotatedString(formatted), object : OffsetMapping {
+        override fun originalToTransformed(offset: Int) = positions.getOrElse(offset) { formatted.length }
+        override fun transformedToOriginal(offset: Int) = positions.count { it < offset }
+    })
 }

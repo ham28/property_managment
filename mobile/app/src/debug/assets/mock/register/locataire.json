@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "screen": "register_locataire",
+  "title": "Créer un compte",
+  "subtitle": "Cela prend moins d’une minute.",
+  "navigation": null,
+  "elements": [
+    {
+      "type": "switcher",
+      "label": "Je suis",
+      "options": [
+        {
+          "label": "Propriétaire",
+          "target": "/api/ui/register",
+          "selected": false
+        },
+        {
+          "label": "Locataire",
+          "target": "/api/ui/register/locataire",
+          "selected": true
+        }
+      ]
+    },
+    {
+      "type": "form",
+      "id": "register",
+      "fields": [
+        {
+          "key": "full_name",
+          "label": "Nom complet",
+          "type": "text",
+          "required": true,
+          "placeholder": "Ex. Hery Rakoto"
+        },
+        {
+          "key": "phone",
+          "label": "Téléphone",
+          "type": "phone",
+          "required": true,
+          "placeholder": "034 00 000 00"
+        },
+        {
+          "key": "password",
+          "label": "Mot de passe",
+          "type": "password",
+          "required": true,
+          "placeholder": "Votre mot de passe"
+        },
+        {
+          "key": "invitation_code",
+          "label": "Code d’invitation",
+          "type": "text",
+          "required": true,
+          "placeholder": "Ex. 482913",
+          "hint": "Donné par votre propriétaire"
+        }
+      ],
+      "submit": {
+        "label": "Créer mon compte",
+        "endpoint": "/mock/register",
+        "method": "POST",
+        "offline_queue": false
+      }
+    },
+    {
+      "type": "button",
+      "label": "J’ai déjà un compte",
+      "variant": "secondary",
+      "action": {
+        "type": "navigate",
+        "target": "/api/ui/login"
+      }
+    }
+  ]
+}

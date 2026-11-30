@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "screen": "compte",
+  "title": "Compte",
+  "navigation": {
+    "type": "tabs",
+    "items": [
+      {
+        "label": "Biens",
+        "icon": "home",
+        "target": "/api/ui/biens"
+      },
+      {
+        "label": "Loyers",
+        "icon": "money",
+        "target": "/api/ui/loyers"
+      },
+      {
+        "label": "Compte",
+        "icon": "user",
+        "target": "/api/ui/compte"
+      }
+    ]
+  },
+  "elements": [
+    {
+      "type": "card",
+      "title": "Jeanne Exemple",
+      "lines": [
+        "034 00 000 01"
+      ]
+    },
+    {
+      "type": "button",
+      "label": "Se déconnecter",
+      "variant": "danger",
+      "action": {
+        "type": "logout"
+      }
+    }
+  ]
+}

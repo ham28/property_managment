@@ -1,9 +1,24 @@
 {
   "schema_version": 1,
   "screen": "login",
-  "title": "Connexion",
+  "title": "Gestion locative",
+  "subtitle": "Loyers et contrats, simplement.",
+  "layout": "centered",
   "navigation": null,
   "elements": [
+    {
+      "type": "menu",
+      "items": [
+        {
+          "label": "",
+          "icon": "home",
+          "action": {
+            "type": "navigate",
+            "target": "/api/ui/login"
+          }
+        }
+      ]
+    },
     {
       "type": "form",
       "id": "login",
@@ -12,13 +27,15 @@
           "key": "phone",
           "label": "Téléphone",
           "type": "phone",
-          "required": true
+          "required": true,
+          "placeholder": "034 00 000 00"
         },
         {
           "key": "password",
           "label": "Mot de passe",
           "type": "password",
-          "required": true
+          "required": true,
+          "placeholder": "Votre mot de passe"
         }
       ],
       "submit": {
@@ -26,6 +43,15 @@
         "endpoint": "/mock/login",
         "method": "POST",
         "offline_queue": false
+      }
+    },
+    {
+      "type": "button",
+      "label": "Créer un compte",
+      "variant": "secondary",
+      "action": {
+        "type": "navigate",
+        "target": "/api/ui/register"
       }
     }
   ]

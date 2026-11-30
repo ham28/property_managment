@@ -16,6 +16,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import mg.gestionlocative.core.Http
+import mg.gestionlocative.sdui.ButtonHeight
 
 @Composable
 internal fun PdfViewer(http: Http, url: String, session: String?, checksum: String? = null) {
@@ -96,9 +97,13 @@ internal fun PdfViewer(http: Http, url: String, session: String?, checksum: Stri
     }
     if (total > 1) {
         Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-            TextButton(enabled = page > 0, onClick = { page-- }) { Text("Précédente") }
+            TextButton(enabled = page > 0, modifier = Modifier.heightIn(min = ButtonHeight), onClick = { page-- }) {
+                Text("Précédente")
+            }
             Text("${page + 1} / $total")
-            TextButton(enabled = page + 1 < total, onClick = { page++ }) { Text("Suivante") }
+            TextButton(enabled = page + 1 < total, modifier = Modifier.heightIn(min = ButtonHeight), onClick = { page++ }) {
+                Text("Suivante")
+            }
         }
     }
 }

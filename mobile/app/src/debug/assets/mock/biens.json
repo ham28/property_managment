@@ -1,44 +1,80 @@
 {
   "schema_version": 1,
   "screen": "biens",
-  "title": "Liste des biens",
+  "title": "Mes biens",
   "navigation": {
     "type": "tabs",
     "items": [
       {
-        "label": "Accueil",
+        "label": "Biens",
         "icon": "home",
-        "target": "/api/ui/home"
+        "target": "/api/ui/biens"
       },
       {
-        "label": "Biens",
-        "icon": "building",
-        "target": "/api/ui/biens"
+        "label": "Loyers",
+        "icon": "money",
+        "target": "/api/ui/loyers"
+      },
+      {
+        "label": "Compte",
+        "icon": "user",
+        "target": "/api/ui/compte"
       }
     ]
   },
   "elements": [
     {
       "type": "list",
-      "empty_text": "Aucun bien",
       "items": [
         {
           "type": "card",
-          "title": "Appartement",
-          "subtitle": "Antananarivo",
+          "title": "Appartement Ambohimanarina",
           "lines": [
-            "2 pièces"
+            "Locataire : Hery Rakoto · 650 000 Ar par mois"
           ],
           "badge": {
-            "label": "Exemple",
-            "tone": "neutral"
+            "label": "Loyer payé",
+            "tone": "success"
           },
           "action": {
             "type": "navigate",
-            "target": "/api/ui/photo"
+            "target": "/api/ui/biens/1"
+          }
+        },
+        {
+          "type": "card",
+          "title": "Maison Antsirabe",
+          "lines": [
+            "Aucun locataire pour le moment"
+          ],
+          "buttons": [
+            {
+              "type": "button",
+              "label": "Ajouter un locataire",
+              "variant": "secondary",
+              "action": {
+                "type": "navigate",
+                "target": "/api/ui/invitations/1"
+              }
+            }
+          ],
+          "action": {
+            "type": "navigate",
+            "target": "/api/ui/biens/1"
           }
         }
-      ]
+      ],
+      "empty_text": "Aucun bien pour le moment. Ajoutez votre premier bien."
+    },
+    {
+      "type": "button",
+      "label": "+ Ajouter un bien",
+      "variant": "primary",
+      "pinned": true,
+      "action": {
+        "type": "navigate",
+        "target": "/api/ui/biens/nouveau"
+      }
     }
   ]
 }

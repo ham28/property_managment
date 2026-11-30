@@ -29,7 +29,8 @@ internal data class Submission(
 
 internal class ScreenCache(private val directory: File) {
     @Synchronized
-    fun read(path: String, fetch: (String?) -> Reply): Reply {
+    fun read(path: String, available: () -> Boolean = { true }, fetch: (String?) -> Reply): Reply {
+        if (!available()) throw IOException("La session a changé.")
         val file = File(directory, sha256(path.toByteArray()))
         val saved = runCatching { Json.parseToJsonElement(file.readText()).jsonObject }.getOrNull()
         val body = (saved?.get("body") as? JsonPrimitive)?.contentOrNull
@@ -41,7 +42,7 @@ internal class ScreenCache(private val directory: File) {
             return Reply(200, body, etag)
         }
         if (response.code == 304 && body != null) return Reply(200, body, etag)
-        if (response.code == 200) {
+        if (response.code == 200 && available()) {
             runCatching {
                 file.writeAtomically(buildJsonObject {
                     put("body", response.body)
@@ -51,11 +52,17 @@ internal class ScreenCache(private val directory: File) {
         }
         return response
     }
+
+    @Synchronized
+    fun clear() { directory.deleteRecursively() }
 }
 
 internal class OfflineQueue(private val directory: File) {
+    private var closed = false
+
     @Synchronized
     fun enqueue(submission: Submission) {
+        check(!closed) { "La session est fermée." }
         val folder = File(directory, "${System.currentTimeMillis()}-${UUID.randomUUID()}")
         check(folder.mkdirs()) { "Impossible de créer la demande hors ligne." }
         try {
@@ -80,6 +87,7 @@ internal class OfflineQueue(private val directory: File) {
 
     @Synchronized
     fun replay(send: (Submission) -> Reply, result: (Reply) -> Unit = {}) {
+        if (closed) return
         for (folder in directory.listFiles().orEmpty().sortedBy { it.name }) {
             val manifest = File(folder, "demande.json")
             if (!manifest.isFile) {
@@ -102,5 +110,41 @@ internal class OfflineQueue(private val directory: File) {
             folder.deleteRecursively()
             result(reply)
         }
+    }
+
+    @Synchronized
+    fun clear() {
+        closed = true
+        directory.deleteRecursively()
+    }
+}
+
+internal class SessionStorage(
+    directory: File, private val readToken: () -> String?, private val writeToken: (String?) -> Unit,
+    private val scope: (String?) -> String
+) {
+    private val cache = ScreenCache(File(directory, "ecrans"))
+    private val queueDirectory = File(directory, "file")
+    private val queues = mutableMapOf<String, OfflineQueue>()
+    var token: String?
+        get() = readToken()
+        set(value) = writeToken(value)
+
+    fun screen(path: String, session: String?, fetch: (String?) -> Reply) =
+        cache.read("${scope(session)}|$path", { token == session }, fetch)
+
+    @Synchronized
+    fun queue(session: String?): OfflineQueue {
+        check(token == session) { "La session a changé." }
+        return queues.getOrPut(scope(session)) { OfflineQueue(File(queueDirectory, scope(session))) }
+    }
+
+    @Synchronized
+    fun logout() {
+        token = null
+        queues.values.forEach(OfflineQueue::clear)
+        queues.clear()
+        queueDirectory.deleteRecursively()
+        cache.clear()
     }
 }

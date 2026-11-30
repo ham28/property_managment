@@ -1,46 +1,68 @@
 package mg.gestionlocative.sdui
 
+import android.content.Intent
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import mg.gestionlocative.core.Http
 import mg.gestionlocative.MainActivity
+import mg.gestionlocative.core.Http
 import mg.gestionlocative.core.Submission
 import mg.gestionlocative.native.PdfViewer
 
-private const val LOGIN = "/api/ui/login"
-private const val HOME = "/api/ui/home"
-
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun Application(http: Http, wake: Int) {
+    val activity = LocalContext.current as MainActivity
     var session by remember { mutableStateOf(http.token) }
-    var navigator by rememberSaveable {
-        mutableStateOf(arrayListOf(if (session == null) LOGIN else HOME))
-    }
+    var navigator by rememberSaveable { mutableStateOf(arrayListOf(if (session == null) LOGIN else HOME)) }
     val path = navigator.last()
     var revision by remember { mutableIntStateOf(0) }
     var screen by remember(path, session) { mutableStateOf<Screen?>(null) }
     var failure by remember(path, session) { mutableStateOf<String?>(null) }
     var confirm by remember { mutableStateOf<Action.Confirm?>(null) }
     var pdf by remember { mutableStateOf<String?>(null) }
+    var loggingOut by remember { mutableStateOf(false) }
+    val footer = remember(path, session) { ScreenFooter() }
     val snack = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
-    fun back() {
-        if (pdf != null) pdf = null
-        else if (navigator.size > 1) navigator = ArrayList(navigator.dropLast(1))
+    fun back(): Boolean {
+        when {
+            pdf != null -> pdf = null
+            navigator.size > 1 -> navigator = ArrayList(navigator.dropLast(1))
+            else -> return false
+        }
+        return true
+    }
+
+    fun logout(revoke: Boolean) {
+        if (loggingOut) return
+        val previous = session
+        loggingOut = true
+        confirm = null
+        pdf = null
+        snack.currentSnackbarData?.dismiss()
+        navigator = arrayListOf(LOGIN)
+        session = null
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { http.logout(previous.takeIf { revoke }) }
+            } finally {
+                loggingOut = false
+            }
+        }
     }
 
     fun action(action: Action?) {
@@ -50,33 +72,40 @@ internal fun Application(http: Http, wake: Int) {
             Action.Refresh -> revision++
             is Action.OpenPdf -> pdf = action.url
             is Action.Confirm -> confirm = action
+            Action.Logout -> logout(revoke = true)
+            is Action.Share -> {
+                val intent = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, action.text)
+                activity.startActivity(Intent.createChooser(intent, "Partager"))
+            }
             null -> Unit
         }
     }
 
     fun applyResult(result: FormResult) {
-        if (result.ok) {
-            result.token?.takeIf { it.isNotBlank() }?.let {
-                http.token = it
-                session = it
-            }
-            action(result.next)
+        if (!result.ok || loggingOut) return
+        val token = result.token?.takeIf { it.isNotBlank() }
+        val next = result.next
+        if (token != null) {
+            http.token = token
+            session = token
+            navigator = arrayListOf((next as? Action.Navigate)?.target ?: HOME)
         }
+        if (token == null || next !is Action.Navigate) action(next)
     }
 
-    LaunchedEffect(path, session, revision) {
+    LaunchedEffect(path, session, revision, loggingOut) {
+        if (loggingOut) return@LaunchedEffect
         failure = null
+        val loadingSession = session
         try {
-            val reply = withContext(Dispatchers.IO) { http.screen(path, session) }
+            val reply = withContext(Dispatchers.IO) { http.screen(path, loadingSession) }
             when (reply.code) {
-                200 -> screen = parseScreen(reply.body)
-                401 -> {
-                    http.token = null
-                    session = null
-                    if (path != LOGIN) {
-                        navigator = arrayListOf(LOGIN)
-                    } else failure = "Connexion requise."
+                200 -> {
+                    val parsed = parseScreen(reply.body)
+                    screen = parsed
+                    if (parsed.tabs.isNotEmpty() && navigator.size > 1) navigator = arrayListOf(path)
                 }
+                401 -> if (path != LOGIN) logout(revoke = false) else failure = "Connexion requise."
                 404 -> failure = "Écran introuvable."
                 else -> failure = "L’écran est indisponible."
             }
@@ -103,7 +132,8 @@ internal fun Application(http: Http, wake: Int) {
     }
 
     val latestAction by rememberUpdatedState<(FormResult) -> Unit>({ applyResult(it) })
-    LaunchedEffect(wake, session) {
+    LaunchedEffect(wake, session, loggingOut) {
+        if (loggingOut) return@LaunchedEffect
         val replaySession = session
         try {
             val replies = withContext(Dispatchers.IO) {
@@ -114,72 +144,92 @@ internal fun Application(http: Http, wake: Int) {
                 val result = parsed.copy(ok = reply.code == 200 && parsed.ok, token = reply.token ?: parsed.token)
                 latestAction(result)
                 val message = (listOf(result.message) + result.errors.values).joinToString("\n")
-                scope.launch { snack.showSnackbar(message) }
+                snack.showSnackbar(message)
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            snack.showSnackbar("Impossible de rejouer les demandes hors ligne.")
+            if (!loggingOut) snack.showSnackbar("Impossible de rejouer les demandes hors ligne.")
         }
     }
 
-    val activity = LocalContext.current as MainActivity
+    val handleBack by rememberUpdatedState { back() }
     DisposableEffect(activity) {
-        activity.handleBack = {
-            val handled = pdf != null || navigator.size > 1
-            if (handled) back()
-            handled
-        }
+        activity.handleBack = { handleBack() }
         onDispose { activity.handleBack = null }
     }
+
+    val current = screen.takeUnless { loggingOut }
+    val document = pdf
+    val elements = current?.elements.orEmpty()
+    val tabs = current?.tabs.orEmpty().filter { it.string("target") != null }
+    val pinned = remember(elements) { elements.pinnedButtons() }
+    val pinForms = remember(elements) { elements.formCount() == 1 }
     Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(if (pdf == null) screen?.title.orEmpty() else "Document") },
-                navigationIcon = {
-                    if (pdf != null || navigator.size > 1) TextButton(onClick = { back() }) { Text("Retour") }
-                }
-            )
-        },
+        containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
-            val tabs = screen?.tabs.orEmpty().filter { it.string("target") != null }
-            if (pdf == null && tabs.isNotEmpty()) {
-                NavigationBar {
-                    tabs.forEach { tab ->
-                        val target = requireNotNull(tab.string("target"))
-                        val symbol = icon(tab.string("icon"))
-                        NavigationBarItem(
-                            selected = target == path,
-                            onClick = { action(Action.Navigate(target)) },
-                            icon = { if (symbol != null) Text(symbol) },
-                            label = { Text(tab.string("label").orEmpty()) }
-                        )
+            if (document == null && (tabs.isNotEmpty() || pinned.isNotEmpty() || footer.forms.isNotEmpty())) {
+                Surface(color = MaterialTheme.colorScheme.surface) {
+                    Column(Modifier.navigationBarsPadding().imePadding()) {
+                        HorizontalDivider(color = Border)
+                        if (pinned.isNotEmpty() || footer.forms.isNotEmpty()) {
+                            Column(
+                                Modifier.fillMaxWidth().padding(horizontal = ScreenMargin, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                pinned.forEach { RenderButton(it, ::action) }
+                                footer.forms.values.forEach { it() }
+                            }
+                        }
+                        if (tabs.isNotEmpty()) {
+                            val selected = activeTab(path, tabs)
+                            NavigationBar(
+                                containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp,
+                                windowInsets = WindowInsets(0, 0, 0, 0)
+                            ) {
+                                tabs.forEach { tab ->
+                                    val target = requireNotNull(tab.string("target"))
+                                    NavigationBarItem(
+                                        selected = selected == target,
+                                        onClick = { if (selected != target) navigator = arrayListOf(target) },
+                                        icon = { icon(tab.string("icon"))?.let { Icon(it, null) } },
+                                        label = { Text(tab.string("label").orEmpty()) }
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
         },
         snackbarHost = { SnackbarHost(snack) }
     ) { padding ->
-        val document = pdf
-        if (document != null) {
-            Column(Modifier.padding(padding).padding(16.dp).verticalScroll(rememberScrollState())) {
-                PdfViewer(http, document, session)
-            }
-        } else key(path, session) {
-            Column(
-                Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                val current = screen
-                if (failure != null) {
-                    Text(failure.orEmpty())
-                    Button(onClick = { revision++ }) { Text("Réessayer") }
-                } else if (current == null) {
-                    CircularProgressIndicator()
-                }
-                if (current != null) {
-                    val environment = RenderContext(http, session, ::action, ::submit, ::applyResult)
-                    RenderElements(current.elements, environment)
+        BoxWithConstraints(Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize()) {
+            key(path, session, document) {
+                val centered = current?.centered == true && document == null
+                val minContentHeight = if (centered) maxHeight else 0.dp
+                Column(
+                    Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                        .heightIn(min = minContentHeight).padding(ScreenMargin),
+                    verticalArrangement = Arrangement.spacedBy(16.dp, if (centered) Alignment.CenterVertically else Alignment.Top)
+                ) {
+                    if (document != null) {
+                        ScreenHeading("Document", null, false)
+                        PdfViewer(http, document, session)
+                    } else {
+                        if (current != null) ScreenHeading(current.title, current.subtitle, centered)
+                        if (failure != null && !loggingOut) {
+                            Text(failure.orEmpty(), color = MaterialTheme.colorScheme.error)
+                            ActionButton("Réessayer") { revision++ }
+                        } else if (current == null) {
+                            CircularProgressIndicator(Modifier.align(Alignment.CenterHorizontally))
+                        }
+                        if (current != null) {
+                            RenderElements(elements, RenderContext(http, session, ::action,
+                                { target -> if (target != path) navigator = ArrayList(navigator.dropLast(1) + target) },
+                                ::submit, ::applyResult, footer, pinForms))
+                        }
+                    }
                 }
             }
         }
@@ -191,5 +241,17 @@ internal fun Application(http: Http, wake: Int) {
             confirmButton = { TextButton(onClick = { confirm = null; action(pending.then) }) { Text("Confirmer") } },
             dismissButton = { TextButton(onClick = { confirm = null }) { Text("Annuler") } }
         )
+    }
+}
+
+@Composable
+private fun ScreenHeading(title: String, subtitle: String?, centered: Boolean) {
+    val align = if (centered) TextAlign.Center else TextAlign.Start
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(title, Modifier.fillMaxWidth(), textAlign = align, style = MaterialTheme.typography.headlineSmall)
+        subtitle?.let {
+            Text(it, Modifier.fillMaxWidth(), textAlign = align, style = MaterialTheme.typography.bodyMedium,
+                color = SecondaryText)
+        }
     }
 }

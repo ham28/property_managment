@@ -1,63 +1,65 @@
 package mg.gestionlocative.sdui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
-import androidx.compose.ui.platform.LocalContext
 import kotlinx.serialization.json.JsonObject
 import mg.gestionlocative.core.Attachment
 import mg.gestionlocative.core.Http
 import mg.gestionlocative.core.Submission
+import mg.gestionlocative.native.PdfViewer
 import mg.gestionlocative.native.PhotoPicker
 import mg.gestionlocative.native.SignaturePad
-import mg.gestionlocative.native.PdfViewer
+
+internal class ScreenFooter {
+    val forms = mutableStateMapOf<String, @Composable () -> Unit>()
+}
 
 internal class RenderContext(
-    val http: Http, val session: String?, val act: (Action?) -> Unit,
-    val submit: suspend (Submission, Boolean) -> FormResult, val finish: (FormResult) -> Unit
+    val http: Http, val session: String?, val act: (Action?) -> Unit, val replace: (String) -> Unit,
+    val submit: suspend (Submission, Boolean) -> FormResult, val finish: (FormResult) -> Unit,
+    val footer: ScreenFooter, val pinForms: Boolean
 )
 
-internal fun icon(name: String?) = when (name) {
-    "home" -> "⌂"
-    "building" -> "▦"
-    "user" -> "●"
-    "file" -> "▤"
-    "money" -> "¤"
-    "camera" -> "📷"
-    "plus" -> "+"
-    "check" -> "✓"
-    "warning" -> "⚠"
-    else -> null
-}
-
-@Composable
-internal fun RenderElements(elements: List<JsonObject>, context: RenderContext) {
-    val captures = elements.flatMap(::standaloneCaptures).associateBy { it.string("key") }
-    val files = remember { ScreenAttachments() }
-    files.fields = captures.values
-    RenderChildren(elements, context, files)
-}
-
-private fun standaloneCaptures(node: JsonObject): List<JsonObject> = when (node.type()) {
-    "container" -> node.objects("children").flatMap(::standaloneCaptures)
-    "photo_picker", "signature_pad" -> listOf(node)
+private fun JsonObject.children() = when (type()) {
+    "container" -> array("children").elements()
+    "list" -> objects("items").filter { it.type() == "card" }
+    "card" -> objects("buttons").filter { it.type() == "button" }
     else -> emptyList()
 }
 
+private fun List<JsonObject>.descendants(): List<JsonObject> = flatMap { listOf(it) + it.children().descendants() }
+
+internal fun List<JsonObject>.pinnedButtons() = descendants().filter {
+    it.type() == "button" && it.flag("pinned") && it.obj("action")?.action() != null
+}
+
+internal fun List<JsonObject>.formCount() = descendants().count { it.type() == "form" }
+
 internal class ScreenAttachments {
-    var fields: Collection<JsonObject> = emptyList()
+    var fields: List<JsonObject> = emptyList()
     val files = mutableStateMapOf<String, Attachment>()
     val errors = mutableStateMapOf<String, String>()
 }
 
 @Composable
-private fun RenderChildren(
-    elements: List<JsonObject>, context: RenderContext, files: ScreenAttachments
-) {
+internal fun RenderElements(elements: List<JsonObject>, context: RenderContext) {
+    val files = remember { ScreenAttachments() }
+    files.fields = elements.descendants().filter { it.type() in captureTypes }
+        .distinctBy { it.string("key") }
+    RenderChildren(elements, context, files)
+}
+
+@Composable
+private fun RenderChildren(elements: List<JsonObject>, context: RenderContext, files: ScreenAttachments) {
     elements.forEachIndexed { index, element ->
         key(index, element.type(), element.string("id"), element.string("key")) {
             RenderElement(element, context, files)
@@ -66,70 +68,104 @@ private fun RenderChildren(
 }
 
 @Composable
+internal fun RenderButton(node: JsonObject, act: (Action?) -> Unit) {
+    val action = node.obj("action")?.action() ?: return
+    ActionButton(node.string("label").orEmpty(), node.string("variant")) { act(action) }
+}
+
+@Composable
 private fun RenderElement(node: JsonObject, context: RenderContext, files: ScreenAttachments) {
-    val label = node.string("label").orEmpty()
-    val action = node.obj("action")?.action()
+    val type = MaterialTheme.typography
     when (node.type()) {
         "container" -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            RenderChildren(node.array("children").elements(), context, files)
+            RenderChildren(node.children(), context, files)
         }
-        "text" -> Text(node.string("value").orEmpty(), style = when (node.string("variant")) {
-            "title" -> MaterialTheme.typography.headlineSmall
-            "subtitle" -> MaterialTheme.typography.titleMedium
-            "caption" -> MaterialTheme.typography.bodySmall
-            else -> MaterialTheme.typography.bodyMedium
-        })
-        "button" -> if (action != null) {
-            val click = { context.act(action) }
-            when (node.string("variant")) {
-                "secondary" -> OutlinedButton(onClick = click) { Text(label) }
-                "danger" -> Button(
-                    onClick = click,
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                ) { Text(label) }
-                else -> Button(onClick = click) { Text(label) }
+        "text" -> {
+            val variant = node.string("variant")
+            val style = when (variant) {
+                "title" -> type.headlineSmall
+                "subtitle" -> type.bodyMedium
+                "caption" -> type.bodySmall
+                "label" -> type.labelMedium
+                else -> type.bodyLarge
             }
+            val color = if (variant in setOf("subtitle", "caption", "label")) SecondaryText else LocalContentColor.current
+            Text(node.string("value").orEmpty(), style = style, color = color)
         }
+        "button" -> if (!node.flag("pinned")) RenderButton(node, context.act)
         "card" -> {
+            val action = node.obj("action")?.action()
             val modifier = if (action == null) Modifier else Modifier.clickable { context.act(action) }
-            Card(modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            OutlinedCard(
+                modifier.fillMaxWidth(), shape = CardShape, border = BorderStroke(1.dp, Border),
+                colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     node.string("image_url")?.let { RemoteImage(context, it, null) }
-                    Text(node.string("title").orEmpty(), style = MaterialTheme.typography.titleMedium)
-                    node.string("subtitle")?.let { Text(it) }
-                    node.array("lines").filterIsInstance<kotlinx.serialization.json.JsonPrimitive>()
-                        .forEach { Text(it.content) }
+                    Text(node.string("title").orEmpty(), style = type.titleMedium)
+                    node.string("subtitle")?.let { Text(it, style = type.bodyMedium, color = SecondaryText) }
+                    node.string("amount")?.let { Text(it, style = AmountStyle) }
+                    node.labels("lines").forEach { Text(it, style = type.bodyMedium, color = SecondaryText) }
                     node.obj("badge")?.let { badge ->
-                        val tone = when (badge.string("tone")) {
-                            "success" -> MaterialTheme.colorScheme.tertiaryContainer
-                            "warning" -> MaterialTheme.colorScheme.secondaryContainer
-                            "error" -> MaterialTheme.colorScheme.errorContainer
-                            else -> MaterialTheme.colorScheme.surfaceVariant
-                        }
-                        Surface(color = tone, shape = MaterialTheme.shapes.small) {
-                            Text(badge.string("label").orEmpty(), Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                        val (background, foreground) = badgeColors(badge.string("tone"))
+                        Surface(color = background, contentColor = foreground, shape = CardShape) {
+                            Text(badge.string("label").orEmpty(), Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                style = type.labelMedium)
                         }
                     }
+                    RenderChildren(node.children(), context, files)
                 }
             }
         }
         "list" -> {
-            val items = node.objects("items").filter { it.type() == "card" }
-            if (items.isEmpty()) Text(node.string("empty_text").orEmpty())
-            else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { RenderChildren(items, context, files) }
+            val items = node.children()
+            if (items.isEmpty()) Text(node.string("empty_text").orEmpty(), color = SecondaryText)
+            else Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { RenderChildren(items, context, files) }
         }
         "image" -> node.string("url")?.let { RemoteImage(context, it, node.string("alt")) }
-        "divider" -> HorizontalDivider()
+        "divider" -> HorizontalDivider(color = Border)
         "progress" -> {
-            node.string("label")?.let { Text(it) }
+            node.string("label")?.let { Text(it, style = type.bodySmall, color = SecondaryText) }
             val percent = (node.string("value")?.toIntOrNull() ?: 0).coerceIn(0, 100)
             LinearProgressIndicator(progress = { percent / 100f }, modifier = Modifier.fillMaxWidth())
         }
         "menu" -> node.objects("items").forEach { item ->
-            item.obj("action")?.action()?.let { target ->
-                TextButton(onClick = { context.act(target) }) {
-                    icon(item.string("icon"))?.let { Text("$it  ") }
-                    Text(item.string("label").orEmpty())
+            val label = item.string("label").orEmpty()
+            val image = icon(item.string("icon"))
+            val action = item.obj("action")?.action()
+            if (label.isBlank() && image != null) {
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = CardShape) {
+                        Icon(image, null, Modifier.padding(14.dp).size(28.dp), tint = MaterialTheme.colorScheme.primary)
+                    }
+                }
+            } else if (action != null) {
+                TextButton(onClick = { context.act(action) }) {
+                    image?.let { Icon(it, null, Modifier.padding(end = 8.dp)) }
+                    Text(label)
+                }
+            }
+        }
+        "steps" -> OutlinedCard(
+            Modifier.fillMaxWidth(), shape = CardShape, border = BorderStroke(1.dp, Border),
+            colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(node.string("title").orEmpty(), style = type.titleMedium)
+                node.labels("items").forEach { Text(it, style = type.bodyMedium, color = SecondaryText) }
+            }
+        }
+        "switcher" -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(node.string("label").orEmpty(), style = type.labelLarge)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                node.objects("options").forEach { option ->
+                    option.string("target")?.let { target ->
+                        FilterChip(
+                            selected = option.flag("selected"), onClick = { context.replace(target) },
+                            label = { Text(option.string("label").orEmpty()) },
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp), shape = FieldShape
+                        )
+                    }
                 }
             }
         }
@@ -150,12 +186,12 @@ private fun RemoteImage(context: RenderContext, path: String, alt: String?) {
     val url = context.http.mediaUrl(path) ?: return
     val request = remember(android, url, context.session) { context.http.imageRequest(android, url, context.session) }
     AsyncImage(model = request, contentDescription = alt, imageLoader = context.http.images,
-        modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp))
+        modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp), contentScale = ContentScale.Fit)
 }
 
 @Composable
 internal fun CaptureField(node: JsonObject, current: Attachment?, error: String?, change: (Attachment?) -> Unit) {
     val label = node.string("label").orEmpty() + if (node.flag("required")) " *" else ""
     if (node.type() == "photo_picker") PhotoPicker(label, current, change) else SignaturePad(label, current, change)
-    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    FieldMessage(error, node.string("hint"))
 }

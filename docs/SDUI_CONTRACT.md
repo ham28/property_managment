@@ -36,3 +36,18 @@ navigate {target}, back, refresh, open_pdf {url}, confirm {message, then:<action
 - Icônes symboliques : home, building, user, file, money, camera, plus, check, warning. Inconnue : aucune icône.
 - Hors-ligne : GET servi depuis le cache si pas de réseau ; un form avec offline_queue=true est mis en file locale puis rejoué.
 - Dates ISO 8601, montants entiers (devise unique configurable, Ariary par défaut à confirmer), libellés en français.
+## Ajouts v1.1 (compatibles : un client ignore ce qu'il ne connaît pas)
+
+Écran : "subtitle" (sous le titre) ; "layout":"centered" (contenu centré verticalement : connexion, code d'invitation).
+Navigation : "navigation":{"type":"tabs","items":[{label,icon,target}]} uniquement sur les écrans racine des onglets ; tous les autres écrans ont "navigation":null et AUCUN bouton retour dans le contenu (retour = geste ou bouton retour du téléphone). Un formulaire a "cancel".
+Éléments :
+- text.variant : + label (titre de section en petit)
+- button : + variant danger ; "pinned":true = bouton fixé en bas de l'écran
+- card : + amount (montant affiché en grand) ; "buttons":[button] ; badge.tone = success|warning|error|neutral
+- steps {title, items[]}
+- switcher {label, options:[{label,target,selected}]} : choisir une option remplace l'écran par target
+- chips {fills:"<key>", items[]} (dans form.fields) : toucher une puce écrit son texte dans le champ <key>
+Champs (form.fields) : + placeholder ; types + money (entier, affiché "650 000", envoyé entier), switch (booléen), row {fields:[2 champs côte à côte]}
+Formulaire : "cancel":{"label":"Annuler"} (action retour) ; submit.tone = primary|danger ; submit et cancel sont fixés en bas de l'écran.
+Actions : + logout (efface jeton, cache et file locale, puis remplace tout par /api/ui/login) ; share {text} (partage système).
+Icônes : home, money, user, file, building, camera, plus, check, warning.

@@ -1,0 +1,117 @@
+{
+  "schema_version": 1,
+  "screen": "biens_nouveau",
+  "title": "Ajouter un bien",
+  "navigation": null,
+  "elements": [
+    {
+      "type": "form",
+      "id": "bien",
+      "fields": [
+        {
+          "key": "name",
+          "label": "Nom du bien",
+          "type": "text",
+          "required": true,
+          "placeholder": "Ex. Appartement Ambohimanarina"
+        },
+        {
+          "key": "kind",
+          "label": "Type",
+          "type": "select",
+          "required": true,
+          "value": "apartment",
+          "options": [
+            {
+              "value": "apartment",
+              "label": "Appartement"
+            },
+            {
+              "value": "house",
+              "label": "Maison"
+            }
+          ]
+        },
+        {
+          "key": "furnished",
+          "label": "Logement meublé",
+          "type": "switch",
+          "required": false,
+          "value": false
+        },
+        {
+          "type": "row",
+          "fields": [
+            {
+              "key": "rent_amount",
+              "label": "Loyer (Ar)",
+              "type": "money",
+              "required": true,
+              "value": 650000
+            },
+            {
+              "key": "due_day",
+              "label": "Jour de paiement",
+              "type": "select",
+              "required": false,
+              "value": 5,
+              "options": [
+                {
+                  "value": 5,
+                  "label": "Le 5"
+                },
+                {
+                  "value": 15,
+                  "label": "Le 15"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "row",
+          "fields": [
+            {
+              "key": "surface_m2",
+              "label": "Surface (m²)",
+              "type": "number",
+              "required": false,
+              "placeholder": "Facultatif"
+            },
+            {
+              "key": "rooms",
+              "label": "Pièces",
+              "type": "number",
+              "required": false,
+              "placeholder": "Facultatif"
+            }
+          ]
+        },
+        {
+          "key": "description",
+          "label": "Description (facultatif)",
+          "type": "textarea",
+          "required": false,
+          "placeholder": "Ex. Séjour, 2 chambres, cuisine"
+        },
+        {
+          "type": "chips",
+          "fills": "description",
+          "items": [
+            "Proche des commerces",
+            "Avec jardin"
+          ]
+        }
+      ],
+      "submit": {
+        "label": "Ajouter le bien",
+        "endpoint": "/mock/bien",
+        "method": "POST",
+        "offline_queue": false
+      },
+      "cancel": {
+        "label": "Annuler"
+      }
+    }
+  ]
+}

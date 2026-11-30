@@ -22,6 +22,72 @@ private fun formErrors() {
     check(success.ok && success.errors.isEmpty() && success.next == Action.Refresh)
 }
 
+private fun versionEleven() {
+    val screen = parseScreen("""{
+        "schema_version":1,"title":"Ajouter un bien","subtitle":"Exemple","layout":"centered",
+        "elements":[{"type":"steps"},{"type":"switcher"},{"type":"inconnu"},
+          {"type":"form","fields":[{"type":"row","fields":[
+            {"key":"amount","type":"money"},{"key":"furnished","type":"switch"},{"key":"bad","type":"inconnu"}]},
+            {"key":"reason","type":"textarea"},{"type":"chips","fills":"reason","items":["Preuve illisible"]},
+            {"key":"bad","type":"inconnu"}]}]}""")
+    check(screen.centered && screen.subtitle == "Exemple")
+    check(screen.elements.map { it.type() } == listOf("steps", "switcher", "form"))
+    val fields = screen.elements.last().formFields()
+    check(fields.map { it.type() } == listOf("row", "textarea", "chips"))
+    val inputs = fields.inputFields()
+    check(inputs.map { it.type() } == listOf("money", "switch", "textarea"))
+    check(inputs[0].inputValue("650 000") == JsonPrimitive(650000))
+    check(inputs[1].inputValue("false") == JsonPrimitive(false))
+    val values = mutableMapOf<String, String>()
+    check(fillChip(inputs, fields.last(), "Preuve illisible", values) == "reason")
+    check(values == mapOf("reason" to "Preuve illisible"))
+    check(fillChip(inputs, fields.last(), "Valeur inconnue", values) == null)
+    check(Json.parseToJsonElement("""{"type":"logout"}""").jsonObject.action() == Action.Logout)
+    check(Json.parseToJsonElement("""{"type":"share","text":"Code 482913"}""").jsonObject.action()
+        == Action.Share("Code 482913"))
+}
+
+private fun money() {
+    check(formatMoney("650000") == "650 000")
+    check(formatMoney("-1234567") == "-1 234 567" && formatMoney("") == "")
+    check(parseMoney("650 000") == 650000L && parseMoney("650\u202f000") == 650000L)
+    check(parseMoney("6,50") == null && parseMoney("9223372036854775808") == null)
+}
+
+private fun activeTabs() {
+    val root = parseScreen("""{"schema_version":1,"navigation":{"type":"tabs","items":[
+        {"target":"/api/ui/biens"},{"target":"/api/ui/loyers"},{"label":"Incomplet"}]}}""")
+    check(activeTab(HOME, root.tabs) == "/api/ui/biens")
+    check(activeTab("/api/ui/loyers", root.tabs) == "/api/ui/loyers")
+    check(activeTab("/api/ui/biens/1", root.tabs) == null && activeTab(HOME, emptyList()) == null)
+    val tenant = parseScreen("""{"schema_version":1,"navigation":{"type":"tabs","items":[{"target":"/api/ui/mon-loyer"}]}}""")
+    check(activeTab(HOME, tenant.tabs) == "/api/ui/mon-loyer")
+}
+
+private fun logout() {
+    val directory = createTempDirectory("sdui-session").toFile()
+    try {
+        var token: String? = "ancienne"
+        val storage = SessionStorage(directory, { token }, { token = it }, { it ?: "public" })
+        storage.screen(HOME, token) { Reply(200, "Écran privé", "v1") }
+        val oldQueue = storage.queue(token)
+        val photo = directory.resolve("photo.png").apply { writeText("preuve") }
+        val pending = Submission("/paiement", "POST", buildJsonObject {},
+            mapOf("preuve" to Attachment(photo, "image/png")))
+        oldQueue.enqueue(pending)
+        storage.logout()
+        check(token == null && !directory.resolve("ecrans").exists() && !directory.resolve("file").exists())
+        check(runCatching { oldQueue.enqueue(pending) }.isFailure)
+        check(runCatching { storage.queue("ancienne") }.isFailure)
+        check(runCatching { storage.screen(HOME, "ancienne") { error("Ancienne session") } }.isFailure)
+        storage.token = "ancienne"
+        storage.queue(token).replay({ error("Ancienne soumission") })
+        storage.screen(HOME, token) { etag -> check(etag == null); Reply(200, "Nouvelle session") }
+    } finally {
+        directory.deleteRecursively()
+    }
+}
+
 private fun etag() {
     val directory = createTempDirectory("sdui-cache").toFile()
     try {
@@ -67,8 +133,9 @@ private fun queue() {
 }
 
 fun main() {
-    val tests = listOf("Parseur" to ::parser, "Erreurs de formulaire" to ::formErrors,
-        "Cache ETag" to ::etag, "File hors ligne" to ::queue)
+    val tests = listOf("Parseur" to ::parser, "SDUI v1.1 et puces" to ::versionEleven,
+        "Montants" to ::money, "Onglet actif" to ::activeTabs, "Déconnexion" to ::logout,
+        "Erreurs de formulaire" to ::formErrors, "Cache ETag" to ::etag, "File hors ligne" to ::queue)
     tests.forEach { (name, run) ->
         run()
         println("$name — OK")

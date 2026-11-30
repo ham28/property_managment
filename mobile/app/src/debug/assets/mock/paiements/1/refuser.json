@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "screen": "paiements_1_refuser",
+  "title": "Refuser le paiement",
+  "navigation": null,
+  "elements": [
+    {
+      "type": "card",
+      "title": "Hery Rakoto · Décembre 2026",
+      "lines": [
+        "650 000 Ar · Espèces · déclaré le 05/12"
+      ]
+    },
+    {
+      "type": "form",
+      "id": "rejet",
+      "fields": [
+        {
+          "key": "reason",
+          "label": "Motif",
+          "type": "textarea",
+          "required": true,
+          "placeholder": "Expliquez pourquoi…",
+          "hint": "Le locataire verra ce message."
+        },
+        {
+          "type": "chips",
+          "fills": "reason",
+          "items": [
+            "Montant incorrect",
+            "Paiement non reçu",
+            "Preuve illisible"
+          ]
+        }
+      ],
+      "submit": {
+        "label": "Refuser le paiement",
+        "endpoint": "/mock/rejet",
+        "method": "POST",
+        "offline_queue": false,
+        "tone": "danger"
+      },
+      "cancel": {
+        "label": "Annuler"
+      }
+    }
+  ]
+}

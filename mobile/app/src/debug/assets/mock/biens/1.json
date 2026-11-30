@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "screen": "biens_1",
+  "title": "Appartement Ambohimanarina",
+  "subtitle": "Ambohimanarina, Antananarivo",
+  "navigation": null,
+  "elements": [
+    {
+      "type": "text",
+      "value": "Locataire",
+      "variant": "label"
+    },
+    {
+      "type": "card",
+      "title": "Hery Rakoto",
+      "lines": [
+        "034 00 000 00"
+      ]
+    },
+    {
+      "type": "text",
+      "value": "État des lieux",
+      "variant": "label"
+    },
+    {
+      "type": "button",
+      "label": "Ajouter un élément",
+      "variant": "secondary",
+      "action": {
+        "type": "navigate",
+        "target": "/api/ui/photo"
+      }
+    },
+    {
+      "type": "text",
+      "value": "Contrat",
+      "variant": "label"
+    },
+    {
+      "type": "button",
+      "label": "Signer le contrat",
+      "variant": "primary",
+      "action": {
+        "type": "navigate",
+        "target": "/api/ui/signature"
+      }
+    },
+    {
+      "type": "button",
+      "label": "Voir le contrat",
+      "variant": "secondary",
+      "action": {
+        "type": "navigate",
+        "target": "/api/ui/pdf"
+      }
+    }
+  ]
+}

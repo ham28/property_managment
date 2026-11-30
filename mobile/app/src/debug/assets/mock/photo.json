@@ -1,28 +1,16 @@
 {
   "schema_version": 1,
   "screen": "photo",
-  "title": "Photo du bien",
-  "navigation": {
-    "type": "tabs",
-    "items": [
-      {
-        "label": "Accueil",
-        "icon": "home",
-        "target": "/api/ui/home"
-      },
-      {
-        "label": "Biens",
-        "icon": "building",
-        "target": "/api/ui/biens"
-      }
-    ]
-  },
+  "title": "État des lieux",
+  "subtitle": "Ajouter un élément du bien",
+  "navigation": null,
   "elements": [
     {
       "type": "photo_picker",
-      "key": "photo",
-      "label": "Photo d’entrée",
-      "required": true
+      "key": "entry_photo",
+      "label": "Photo (facultatif)",
+      "required": false,
+      "hint": "La photo sert de preuve de l’état à l’entrée."
     },
     {
       "type": "form",
@@ -30,22 +18,27 @@
       "fields": [
         {
           "key": "label",
-          "label": "Libellé",
+          "label": "Élément",
           "type": "text",
-          "required": true
+          "required": true,
+          "placeholder": "Ex. Fenêtre du séjour"
         },
         {
-          "key": "note",
-          "label": "Description",
+          "key": "description",
+          "label": "Description de l’état",
           "type": "textarea",
-          "required": false
+          "required": false,
+          "placeholder": "Ex. Vitrage intact."
         }
       ],
       "submit": {
-        "label": "Enregistrer",
+        "label": "Ajouter à l’état des lieux",
         "endpoint": "/mock/photo",
         "method": "POST",
-        "offline_queue": true
+        "offline_queue": false
+      },
+      "cancel": {
+        "label": "Annuler"
       }
     }
   ]

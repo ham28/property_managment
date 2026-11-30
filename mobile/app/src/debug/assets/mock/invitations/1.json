@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "screen": "invitations_1",
+  "title": "Invitation créée",
+  "layout": "centered",
+  "navigation": null,
+  "elements": [
+    {
+      "type": "card",
+      "title": "Code d’invitation",
+      "amount": "482 913",
+      "lines": [
+        "À donner à Hery Rakoto",
+        "034 00 000 00"
+      ]
+    },
+    {
+      "type": "button",
+      "label": "Partager le code",
+      "variant": "primary",
+      "pinned": true,
+      "action": {
+        "type": "share",
+        "text": "Votre code d’invitation : 482913."
+      }
+    },
+    {
+      "type": "button",
+      "label": "Terminé",
+      "variant": "secondary",
+      "action": {
+        "type": "navigate",
+        "target": "/api/ui/biens/1"
+      }
+    }
+  ]
+}

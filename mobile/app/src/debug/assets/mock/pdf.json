@@ -1,22 +1,8 @@
 {
   "schema_version": 1,
   "screen": "pdf",
-  "title": "Document PDF",
-  "navigation": {
-    "type": "tabs",
-    "items": [
-      {
-        "label": "Accueil",
-        "icon": "home",
-        "target": "/api/ui/home"
-      },
-      {
-        "label": "Biens",
-        "icon": "building",
-        "target": "/api/ui/biens"
-      }
-    ]
-  },
+  "title": "Bail signé",
+  "navigation": null,
   "elements": [
     {
       "type": "pdf_viewer",

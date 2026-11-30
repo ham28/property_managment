@@ -1,27 +1,35 @@
 {
   "schema_version": 1,
   "screen": "signature",
-  "title": "Signature",
-  "navigation": {
-    "type": "tabs",
-    "items": [
-      {
-        "label": "Accueil",
-        "icon": "home",
-        "target": "/api/ui/home"
-      },
-      {
-        "label": "Biens",
-        "icon": "building",
-        "target": "/api/ui/biens"
-      }
-    ]
-  },
+  "title": "Signer le contrat",
+  "subtitle": "Étape 2 sur 2 · Signature",
+  "navigation": null,
   "elements": [
+    {
+      "type": "progress",
+      "value": 100
+    },
+    {
+      "type": "card",
+      "title": "Appartement Ambohimanarina",
+      "lines": [
+        "650 000 Ar par mois",
+        "Du 01/12/2026 au 28/02/2027"
+      ]
+    },
+    {
+      "type": "button",
+      "label": "Lire le contrat complet",
+      "variant": "secondary",
+      "action": {
+        "type": "navigate",
+        "target": "/api/ui/pdf"
+      }
+    },
     {
       "type": "signature_pad",
       "key": "signature",
-      "label": "Signez dans le cadre",
+      "label": "Votre signature",
       "required": true
     },
     {
@@ -29,10 +37,13 @@
       "id": "signature",
       "fields": [],
       "submit": {
-        "label": "Enregistrer",
+        "label": "Valider ma signature",
         "endpoint": "/mock/signature",
         "method": "POST",
-        "offline_queue": true
+        "offline_queue": false
+      },
+      "cancel": {
+        "label": "Annuler"
       }
     }
   ]

@@ -6,7 +6,6 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.Uri
 import android.os.Bundle
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.platform.ComposeView
 import androidx.lifecycle.Lifecycle
@@ -18,6 +17,7 @@ import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import mg.gestionlocative.core.Http
 import mg.gestionlocative.sdui.Application
+import mg.gestionlocative.sdui.RentalTheme
 
 class MainActivity : Activity(), LifecycleOwner, SavedStateRegistryOwner {
     override val lifecycle = LifecycleRegistry(this)
@@ -53,7 +53,7 @@ class MainActivity : Activity(), LifecycleOwner, SavedStateRegistryOwner {
             id = R.id.contenu
             setViewTreeLifecycleOwner(this@MainActivity)
             setViewTreeSavedStateRegistryOwner(this@MainActivity)
-            setContent { MaterialTheme { Application(http, wake.intValue) } }
+            setContent { RentalTheme { Application(http, wake.intValue) } }
         }
         setContentView(view)
         connectivity.registerDefaultNetworkCallback(callback)
