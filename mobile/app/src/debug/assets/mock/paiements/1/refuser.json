@@ -2,7 +2,27 @@
   "schema_version": 1,
   "screen": "paiements_1_refuser",
   "title": "Refuser le paiement",
-  "navigation": null,
+  "navigation": {
+    "type": "tabs",
+    "active": "/api/ui/loyers",
+    "items": [
+      {
+        "label": "Biens",
+        "icon": "home",
+        "target": "/api/ui/biens"
+      },
+      {
+        "label": "Loyers",
+        "icon": "money",
+        "target": "/api/ui/loyers"
+      },
+      {
+        "label": "Compte",
+        "icon": "user",
+        "target": "/api/ui/compte"
+      }
+    ]
+  },
   "elements": [
     {
       "type": "card",

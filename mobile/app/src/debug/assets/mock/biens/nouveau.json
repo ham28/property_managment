@@ -2,7 +2,27 @@
   "schema_version": 1,
   "screen": "biens_nouveau",
   "title": "Ajouter un bien",
-  "navigation": null,
+  "navigation": {
+    "type": "tabs",
+    "active": "/api/ui/biens",
+    "items": [
+      {
+        "label": "Biens",
+        "icon": "home",
+        "target": "/api/ui/biens"
+      },
+      {
+        "label": "Loyers",
+        "icon": "money",
+        "target": "/api/ui/loyers"
+      },
+      {
+        "label": "Compte",
+        "icon": "user",
+        "target": "/api/ui/compte"
+      }
+    ]
+  },
   "elements": [
     {
       "type": "form",
@@ -100,6 +120,20 @@
           "items": [
             "Proche des commerces",
             "Avec jardin"
+          ]
+        },
+        {
+          "type": "list",
+          "key": "clauses",
+          "label": "Clauses particulières (facultatif)",
+          "item_placeholder": "Ex. Pas d'animaux de compagnie",
+          "add_label": "Ajouter une clause",
+          "suggestions": [
+            "Pas de tapage nocturne",
+            "Interdiction de fumer à l'intérieur"
+          ],
+          "value": [
+            "Prévenir avant les travaux"
           ]
         }
       ],

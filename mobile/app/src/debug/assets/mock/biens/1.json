@@ -3,7 +3,27 @@
   "screen": "biens_1",
   "title": "Appartement Ambohimanarina",
   "subtitle": "Ambohimanarina, Antananarivo",
-  "navigation": null,
+  "navigation": {
+    "type": "tabs",
+    "active": "/api/ui/biens",
+    "items": [
+      {
+        "label": "Biens",
+        "icon": "home",
+        "target": "/api/ui/biens"
+      },
+      {
+        "label": "Loyers",
+        "icon": "money",
+        "target": "/api/ui/loyers"
+      },
+      {
+        "label": "Compte",
+        "icon": "user",
+        "target": "/api/ui/compte"
+      }
+    ]
+  },
   "elements": [
     {
       "type": "text",

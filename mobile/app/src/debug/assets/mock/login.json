@@ -3,7 +3,7 @@
   "screen": "login",
   "title": "Gestion locative",
   "subtitle": "Loyers et contrats, simplement.",
-  "layout": "centered",
+  "layout": "focused",
   "navigation": null,
   "elements": [
     {
@@ -46,9 +46,8 @@
       }
     },
     {
-      "type": "button",
-      "label": "Créer un compte",
-      "variant": "secondary",
+      "type": "link",
+      "label": "Propriétaire ? Créer un compte",
       "action": {
         "type": "navigate",
         "target": "/api/ui/register"

@@ -46,5 +46,6 @@
         "label": "Annuler"
       }
     }
-  ]
+  ],
+  "layout": "focused"
 }

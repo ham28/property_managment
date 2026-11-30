@@ -10,6 +10,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import java.io.IOException
@@ -82,7 +83,12 @@ internal fun Application(http: Http, wake: Int) {
     }
 
     fun applyResult(result: FormResult) {
-        if (!result.ok || loggingOut) return
+        if (loggingOut) return
+        scope.launch {
+            snack.currentSnackbarData?.dismiss()
+            snack.showSnackbar(result.message, duration = SnackbarDuration.Short)
+        }
+        if (!result.ok) return
         val token = result.token?.takeIf { it.isNotBlank() }
         val next = result.next
         if (token != null) {
@@ -103,7 +109,6 @@ internal fun Application(http: Http, wake: Int) {
                 200 -> {
                     val parsed = parseScreen(reply.body)
                     screen = parsed
-                    if (parsed.tabs.isNotEmpty() && navigator.size > 1) navigator = arrayListOf(path)
                 }
                 401 -> if (path != LOGIN) logout(revoke = false) else failure = "Connexion requise."
                 404 -> failure = "Écran introuvable."
@@ -142,9 +147,8 @@ internal fun Application(http: Http, wake: Int) {
             for (reply in replies) {
                 val parsed = parseFormResult(reply.body)
                 val result = parsed.copy(ok = reply.code == 200 && parsed.ok, token = reply.token ?: parsed.token)
-                latestAction(result)
                 val message = (listOf(result.message) + result.errors.values).joinToString("\n")
-                snack.showSnackbar(message)
+                latestAction(result.copy(message = message))
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -162,7 +166,9 @@ internal fun Application(http: Http, wake: Int) {
     val current = screen.takeUnless { loggingOut }
     val document = pdf
     val elements = current?.elements.orEmpty()
-    val tabs = current?.tabs.orEmpty().filter { it.string("target") != null }
+    val keyboardOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val tabs = current?.takeUnless { it.focused || keyboardOpen }?.tabs.orEmpty()
+        .filter { it.string("target") != null }
     val pinned = remember(elements) { elements.pinnedButtons() }
     val pinForms = remember(elements) { elements.formCount() == 1 }
     Scaffold(
@@ -182,7 +188,7 @@ internal fun Application(http: Http, wake: Int) {
                             }
                         }
                         if (tabs.isNotEmpty()) {
-                            val selected = activeTab(path, tabs)
+                            val selected = activeTab(path, tabs, current?.active)
                             NavigationBar(
                                 containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp,
                                 windowInsets = WindowInsets(0, 0, 0, 0)
@@ -191,7 +197,7 @@ internal fun Application(http: Http, wake: Int) {
                                     val target = requireNotNull(tab.string("target"))
                                     NavigationBarItem(
                                         selected = selected == target,
-                                        onClick = { if (selected != target) navigator = arrayListOf(target) },
+                                        onClick = { if (path != target || navigator.size > 1) navigator = arrayListOf(target) },
                                         icon = { icon(tab.string("icon"))?.let { Icon(it, null) } },
                                         label = { Text(tab.string("label").orEmpty()) }
                                     )
@@ -205,6 +211,7 @@ internal fun Application(http: Http, wake: Int) {
         snackbarHost = { SnackbarHost(snack) }
     ) { padding ->
         BoxWithConstraints(Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize()) {
+            val viewportHeight = maxHeight
             key(path, session, document) {
                 val centered = current?.centered == true && document == null
                 val minContentHeight = if (centered) maxHeight else 0.dp
@@ -215,7 +222,7 @@ internal fun Application(http: Http, wake: Int) {
                 ) {
                     if (document != null) {
                         ScreenHeading("Document", null, false)
-                        PdfViewer(http, document, session)
+                        PdfViewer(http, document, session, height = viewportHeight)
                     } else {
                         if (current != null) ScreenHeading(current.title, current.subtitle, centered)
                         if (failure != null && !loggingOut) {
@@ -227,7 +234,7 @@ internal fun Application(http: Http, wake: Int) {
                         if (current != null) {
                             RenderElements(elements, RenderContext(http, session, ::action,
                                 { target -> if (target != path) navigator = ArrayList(navigator.dropLast(1) + target) },
-                                ::submit, ::applyResult, footer, pinForms))
+                                ::submit, ::applyResult, footer, pinForms, viewportHeight))
                         }
                     }
                 }

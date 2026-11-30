@@ -21,11 +21,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import java.io.File
 import java.util.UUID
+import coil.compose.AsyncImage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -45,7 +47,21 @@ internal fun PhotoPicker(label: String, current: Attachment?, change: (Attachmen
     val picker = rememberSaveable { UUID.randomUUID().toString() }
     var failure by remember { mutableStateOf(false) }
     var importing by remember { mutableStateOf(false) }
-    fun importImage(uri: Uri?) {
+    var replacing by rememberSaveable { mutableStateOf(false) }
+    var savedPath by rememberSaveable { mutableStateOf<String?>(null) }
+    var savedMime by rememberSaveable { mutableStateOf<String?>(null) }
+    fun select(attachment: Attachment?) {
+        savedPath = attachment?.file?.absolutePath
+        savedMime = attachment?.mime
+        replacing = false
+        change(attachment)
+    }
+    LaunchedEffect(picker) {
+        val path = savedPath
+        val mime = savedMime
+        if (current == null && path != null && mime != null && File(path).isFile) change(Attachment(File(path), mime))
+    }
+    fun importImage(uri: Uri?, thumbnail: File?) {
         if (uri != null) {
             failure = false
             importing = true
@@ -65,24 +81,34 @@ internal fun PhotoPicker(label: String, current: Attachment?, change: (Attachmen
                             throw error
                         }
                     }
-                    change(attachment)
+                    select(attachment)
+                    thumbnail?.delete()
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
-                    failure = true
+                    if (thumbnail?.isFile == true) select(Attachment(thumbnail, "image/jpeg")) else failure = true
                 } finally {
                     importing = false
                 }
             }
-        }
+        } else if (thumbnail?.isFile == true) select(Attachment(thumbnail, "image/jpeg")) else failure = true
     }
     val listener by rememberUpdatedState<(MainActivity.PhotoResult) -> Unit> { result ->
         val image = result.file?.let(::File)
-        if (image != null) {
-            if (result.accepted && image.length() > 0) change(Attachment(image, "image/jpeg"))
-            else image.delete()
-        } else if (result.accepted) {
-            importImage(result.uri)
+        val thumbnail = result.thumbnail?.let(::File)
+        when {
+            !result.accepted -> {
+                image?.delete()
+                thumbnail?.delete()
+            }
+            image != null && image.length() > 0 -> {
+                select(Attachment(image, "image/jpeg"))
+                thumbnail?.delete()
+            }
+            else -> {
+                image?.delete()
+                importImage(result.uri, thumbnail)
+            }
         }
     }
     DisposableEffect(context, picker) {
@@ -90,21 +116,38 @@ internal fun PhotoPicker(label: String, current: Attachment?, change: (Attachmen
         onDispose { context.stopListeningForPhoto(picker) }
     }
     Text(label, style = MaterialTheme.typography.labelLarge)
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    if (current != null) {
+        AsyncImage(current.file, "Aperçu de la photo", Modifier.fillMaxWidth().height(160.dp).clip(FieldShape),
+            contentScale = ContentScale.Fit)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ActionButton("Changer la photo", "secondary", !importing, Modifier.weight(1f)) { replacing = !replacing }
+            TextButton(onClick = { select(null) }, enabled = !importing, modifier = Modifier.heightIn(min = ButtonHeight)) {
+                Text("Retirer")
+            }
+        }
+    }
+    if (current == null || replacing) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         ActionButton("Prendre une photo", "secondary", !importing, Modifier.weight(1f)) {
             failure = false
             var capture: File? = null
+            var output: Uri? = null
             try {
-                capture = File.createTempFile("photo-", ".jpg", folder)
+                folder.mkdirs()
+                capture = File(folder, "photo-${UUID.randomUUID()}.jpg").apply { check(createNewFile()) }
                 val image = capture
-                val uri = Uri.Builder().scheme("content").authority("${context.packageName}.photos")
-                    .appendPath(image.name).build()
+                val uri = mediaUri(context, "captures", image.name)
+                output = uri
+                val grants = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                 val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
                     .putExtra(MediaStore.EXTRA_OUTPUT, uri)
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                    .addFlags(grants)
                 intent.clipData = ClipData.newRawUri("Photo", uri)
-                context.pickPhoto(picker, intent, image.absolutePath)
+                intent.resolveActivity(context.packageManager)?.packageName?.takeUnless { it == "android" }?.let {
+                    context.grantUriPermission(it, uri, grants)
+                }
+                context.pickPhoto(picker, intent, image.absolutePath, uri)
             } catch (_: Exception) {
+                output?.let { context.revokeUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) }
                 capture?.delete()
                 failure = true
             }
@@ -130,10 +173,7 @@ internal fun PhotoPicker(label: String, current: Attachment?, change: (Attachmen
             }
         }
     }
-    if (current != null) TextButton(onClick = { change(null) }, modifier = Modifier.heightIn(min = ButtonHeight)) {
-        Text("Retirer la photo")
-    }
-    if (failure) Text("Impossible d’ouvrir la photo.", color = MaterialTheme.colorScheme.error)
+    if (failure) Text("Aucune photo n’a été reçue. Vous pouvez la choisir dans la galerie.", color = MaterialTheme.colorScheme.error)
 }
 
 @Composable

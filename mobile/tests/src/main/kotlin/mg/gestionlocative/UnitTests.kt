@@ -64,6 +64,38 @@ private fun activeTabs() {
     check(activeTab(HOME, tenant.tabs) == "/api/ui/mon-loyer")
 }
 
+private fun versionTwelve() {
+    val screen = parseScreen("""{
+        "schema_version":1,"layout":"focused",
+        "navigation":{"type":"tabs","active":"/api/ui/biens","items":[{"target":"/api/ui/biens"}]},
+        "elements":[
+          {"type":"link","label":"Voir le contrat","action":{"type":"navigate","target":"/api/ui/biens"}},
+          {"type":"form","fields":[{"type":"list","key":"clauses","value":["Une clause"]}]},
+          {"type":"pdf_viewer","url":"/api/leases/1/pdf","filename":"contrat-bail-1.pdf","exportable":true},
+          {"type":"inconnu"}]}""")
+    check(screen.focused)
+    check(screen.elements.map { it.type() } == listOf("link", "form", "pdf_viewer"))
+    check(screen.elements.first().obj("action")?.action() == Action.Navigate("/api/ui/biens"))
+    check(screen.elements[1].formFields().inputFields().single().labels("value") == listOf("Une clause"))
+    check(screen.elements.last().flag("exportable") && screen.elements.last().string("filename") == "contrat-bail-1.pdf")
+    check(activeTab("/api/ui/biens/1/modifier", screen.tabs, screen.active) == "/api/ui/biens")
+    check(activeTab("/api/ui/biens", screen.tabs, "/api/ui/inconnu") == "/api/ui/biens")
+    check(listValue(listOf("  Première clause ", "", "  ", "Deuxième clause")).toString()
+        == """["Première clause","Deuxième clause"]""")
+}
+
+private fun photoPreview() {
+    val files = mutableMapOf<String, Attachment>()
+    val original = Attachment(java.io.File("camera.jpg"), "image/jpeg")
+    val replacement = Attachment(java.io.File("galerie.png"), "image/png")
+    files.setAttachment("photo", original)
+    check(files["photo"] == original)
+    files.setAttachment("photo", replacement)
+    check(files["photo"] == replacement)
+    files.setAttachment("photo", null)
+    check("photo" !in files)
+}
+
 private fun logout() {
     val directory = createTempDirectory("sdui-session").toFile()
     try {
@@ -134,6 +166,7 @@ private fun queue() {
 
 fun main() {
     val tests = listOf("Parseur" to ::parser, "SDUI v1.1 et puces" to ::versionEleven,
+        "SDUI v1.2 et listes" to ::versionTwelve, "Aperçu photo" to ::photoPreview,
         "Montants" to ::money, "Onglet actif" to ::activeTabs, "Déconnexion" to ::logout,
         "Erreurs de formulaire" to ::formErrors, "Cache ETag" to ::etag, "File hors ligne" to ::queue)
     tests.forEach { (name, run) ->

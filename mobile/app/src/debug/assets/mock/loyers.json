@@ -4,6 +4,7 @@
   "title": "Loyers",
   "navigation": {
     "type": "tabs",
+    "active": "/api/ui/loyers",
     "items": [
       {
         "label": "Biens",

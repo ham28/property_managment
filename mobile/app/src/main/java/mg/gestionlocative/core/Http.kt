@@ -44,7 +44,8 @@ internal class Http(private val context: Context) {
         runCatching { images.memoryCache?.clear() }
         runCatching { images.diskCache?.clear() }
         context.cacheDir.listFiles().orEmpty().filter {
-            it.name == "captures" || it.name.startsWith("signature-") || it.name.startsWith("document-")
+            it.name in setOf("captures", "pdf-exports") ||
+                it.name.startsWith("signature-") || it.name.startsWith("document-") || it.name.startsWith("retour-")
         }.forEach { it.deleteRecursively() }
         if (session != null && !BuildConfig.MOCK) {
             try {

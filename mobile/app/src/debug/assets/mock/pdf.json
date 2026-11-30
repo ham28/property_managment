@@ -2,11 +2,33 @@
   "schema_version": 1,
   "screen": "pdf",
   "title": "Bail signé",
-  "navigation": null,
+  "navigation": {
+    "type": "tabs",
+    "active": "/api/ui/biens",
+    "items": [
+      {
+        "label": "Biens",
+        "icon": "home",
+        "target": "/api/ui/biens"
+      },
+      {
+        "label": "Loyers",
+        "icon": "money",
+        "target": "/api/ui/loyers"
+      },
+      {
+        "label": "Compte",
+        "icon": "user",
+        "target": "/api/ui/compte"
+      }
+    ]
+  },
   "elements": [
     {
       "type": "pdf_viewer",
-      "url": "/mock/exemple.pdf"
+      "url": "/mock/exemple.pdf",
+      "filename": "contrat-bail-1.pdf",
+      "exportable": true
     },
     {
       "type": "button",

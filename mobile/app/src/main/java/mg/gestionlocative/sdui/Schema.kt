@@ -11,7 +11,7 @@ internal fun JsonObject.type() = string("type")
 
 private val elementTypes = setOf(
     "container", "text", "button", "card", "list", "image", "divider", "progress", "menu",
-    "form", "signature_pad", "photo_picker", "pdf_viewer", "steps", "switcher"
+    "form", "signature_pad", "photo_picker", "pdf_viewer", "steps", "switcher", "link"
 )
 
 internal fun List<JsonElement>.elements() = filterIsInstance<JsonObject>().filter { it.type() in elementTypes }
@@ -46,25 +46,29 @@ internal const val HOME = "/api/ui/home"
 
 internal data class Screen(
     val title: String, val subtitle: String?, val centered: Boolean,
-    val elements: List<JsonObject>, val tabs: List<JsonObject>
+    val elements: List<JsonObject>, val tabs: List<JsonObject>,
+    val focused: Boolean, val active: String?
 )
 
-internal fun activeTab(path: String, tabs: List<JsonObject>): String? {
+internal fun activeTab(path: String, tabs: List<JsonObject>, active: String? = null): String? {
     val targets = tabs.mapNotNull { it.string("target") }
-    return path.takeIf { it in targets } ?: targets.firstOrNull().takeIf { path == HOME }
+    return active?.takeIf { it in targets } ?: path.takeIf { it in targets }
+        ?: targets.firstOrNull().takeIf { path == HOME }
 }
 
 internal fun parseScreen(body: String): Screen {
     val root = Json.parseToJsonElement(body) as? JsonObject ?: error("Écran invalide.")
     require(root.string("schema_version") == "1") { "Version d’écran non prise en charge." }
-    val tabs = root.obj("navigation")?.takeIf { it.type() == "tabs" }?.objects("items").orEmpty()
+    val navigation = root.obj("navigation")?.takeIf { it.type() == "tabs" }
+    val layout = root.string("layout")
     return Screen(root.string("title").orEmpty(), root.string("subtitle"), root.string("layout") == "centered",
-        root.array("elements").elements(), tabs)
+        root.array("elements").elements(), navigation?.objects("items").orEmpty(),
+        layout == "focused", navigation?.string("active"))
 }
 
 internal val captureTypes = setOf("photo_picker", "signature_pad")
 private val inputTypes = captureTypes + setOf(
-    "text", "number", "money", "date", "select", "textarea", "phone", "password", "switch"
+    "text", "number", "money", "date", "select", "textarea", "phone", "password", "switch", "list"
 )
 
 internal fun JsonObject.formFields() = objects("fields").filter {
@@ -108,6 +112,10 @@ internal fun JsonObject.inputValue(raw: String): JsonElement = when (type()) {
     "select" -> objects("options").firstOrNull { it.string("value") == raw }?.get("value") ?: JsonPrimitive(raw)
     else -> JsonPrimitive(raw)
 }
+
+internal fun listValue(lines: List<String>) = JsonArray(lines.mapNotNull {
+    it.trim().takeIf(String::isNotEmpty)?.let(::JsonPrimitive)
+})
 
 internal data class FormResult(
     val ok: Boolean, val message: String, val errors: Map<String, String>,

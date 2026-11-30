@@ -24,6 +24,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.*
 import mg.gestionlocative.core.Attachment
 import mg.gestionlocative.core.Submission
+import mg.gestionlocative.core.setAttachment
 
 @Composable
 internal fun RenderForm(node: JsonObject, context: RenderContext, captures: ScreenAttachments) {
@@ -33,9 +34,9 @@ internal fun RenderForm(node: JsonObject, context: RenderContext, captures: Scre
     val fields = node.formFields()
     val inputs = fields.inputFields()
     val values = remember(endpoint) { mutableStateMapOf<String, String>() }
+    val lists = remember(endpoint) { mutableStateMapOf<String, List<String>>() }
     val files = remember(endpoint) { mutableStateMapOf<String, Attachment>() }
     var errors by remember(endpoint) { mutableStateOf(emptyMap<String, String>()) }
-    var message by remember(endpoint) { mutableStateOf("") }
     var busy by remember(endpoint) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
@@ -43,6 +44,7 @@ internal fun RenderForm(node: JsonObject, context: RenderContext, captures: Scre
     val captureKeys = captures.fields.mapNotNull { it.string("key") }.toSet() - fieldKeys
 
     fun value(field: JsonObject) = values[field.string("key")] ?: field.string("value").orEmpty()
+    fun entries(field: JsonObject) = lists[field.string("key")] ?: field.labels("value")
 
     fun send() {
         if (busy) return
@@ -53,6 +55,7 @@ internal fun RenderForm(node: JsonObject, context: RenderContext, captures: Scre
             val missing = when (field.type()) {
                 in captureTypes -> name !in attachments
                 "switch" -> false
+                "list" -> listValue(entries(field)).isEmpty()
                 else -> raw.isBlank()
             }
             when {
@@ -69,11 +72,11 @@ internal fun RenderForm(node: JsonObject, context: RenderContext, captures: Scre
                 captures.errors[name] = "Ce champ est obligatoire."
             }
         }
-        message = ""
         if (errors.isNotEmpty() || captures.errors.isNotEmpty()) return
         val payload = buildJsonObject {
             inputs.filter { it.type() !in captureTypes }.forEach { field ->
-                put(requireNotNull(field.string("key")), field.inputValue(value(field)))
+                put(requireNotNull(field.string("key")),
+                    if (field.type() == "list") listValue(entries(field)) else field.inputValue(value(field)))
             }
         }
         focus.clearFocus()
@@ -81,14 +84,13 @@ internal fun RenderForm(node: JsonObject, context: RenderContext, captures: Scre
         scope.launch {
             try {
                 val result = context.submit(Submission(endpoint, method, payload, attachments), submit.flag("offline_queue"))
-                message = result.message
                 errors = result.errors
                 captures.errors.putAll(errors.filterKeys { it in captureKeys })
                 context.finish(result)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                message = "Impossible d’envoyer le formulaire."
+                context.finish(FormResult(false, "Impossible d’envoyer le formulaire.", emptyMap(), null, null))
             } finally {
                 busy = false
             }
@@ -109,7 +111,12 @@ internal fun RenderForm(node: JsonObject, context: RenderContext, captures: Scre
         key(name) {
             if (field.type() in captureTypes) {
                 CaptureField(field, files[name], errors[name]) { file ->
-                    if (file == null) files.remove(name) else files[name] = file
+                    files.setAttachment(name, file)
+                    errors = errors - name
+                }
+            } else if (field.type() == "list") {
+                ListInput(field, entries(field), errors[name]) { lines ->
+                    lists[name] = lines
                     errors = errors - name
                 }
             } else {
@@ -121,7 +128,7 @@ internal fun RenderForm(node: JsonObject, context: RenderContext, captures: Scre
         }
     }
 
-    if (fields.isNotEmpty() || errors.isNotEmpty() || message.isNotEmpty()) {
+    if (fields.isNotEmpty() || errors.isNotEmpty()) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(FieldGap)) {
             fields.forEach { field ->
                 when (field.type()) {
@@ -137,7 +144,6 @@ internal fun RenderForm(node: JsonObject, context: RenderContext, captures: Scre
                 }
             }
             errors.filterKeys { it !in fieldKeys && it !in captureKeys }.values.forEach { FieldMessage(it, null) }
-            if (message.isNotEmpty()) Text(message)
         }
     }
     if (context.pinForms || cancel != null) {
@@ -152,6 +158,32 @@ internal fun RenderForm(node: JsonObject, context: RenderContext, captures: Scre
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ListInput(field: JsonObject, lines: List<String>, error: String?, change: (List<String>) -> Unit) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(field.string("label").orEmpty(), style = MaterialTheme.typography.labelLarge)
+        lines.forEachIndexed { index, value ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(value, { text ->
+                    change(lines.toMutableList().apply { set(index, text) })
+                }, Modifier.weight(1f).heightIn(min = FieldHeight),
+                    placeholder = field.string("item_placeholder")?.let { { Text(it) } },
+                    shape = FieldShape, singleLine = true, isError = error != null)
+                TextButton(onClick = { change(lines.filterIndexed { i, _ -> i != index }) },
+                    modifier = Modifier.heightIn(min = 48.dp)) { Text("Supprimer") }
+            }
+        }
+        ActionButton(field.string("add_label") ?: "Ajouter", "secondary") { change(lines + "") }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            field.labels("suggestions").forEach { suggestion ->
+                AssistChip(onClick = { change(lines + suggestion) }, label = { Text(suggestion) },
+                    modifier = Modifier.heightIn(min = 48.dp), shape = FieldShape)
+            }
+        }
+        FieldMessage(error, field.string("hint"))
+    }
+}
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Chips(node: JsonObject, fill: (String) -> Unit) {

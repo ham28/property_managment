@@ -22,6 +22,9 @@ private fun File.writeAtomically(text: String) {
 
 internal data class Reply(val code: Int, val body: String, val etag: String? = null, val token: String? = null)
 internal data class Attachment(val file: File, val mime: String)
+internal fun MutableMap<String, Attachment>.setAttachment(key: String, attachment: Attachment?) {
+    if (attachment == null) remove(key) else put(key, attachment)
+}
 internal data class Submission(
     val endpoint: String, val method: String, val values: JsonObject,
     val files: Map<String, Attachment> = emptyMap()

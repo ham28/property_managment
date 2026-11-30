@@ -71,5 +71,6 @@
         "target": "/api/ui/login"
       }
     }
-  ]
+  ],
+  "layout": "focused"
 }

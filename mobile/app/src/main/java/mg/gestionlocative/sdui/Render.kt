@@ -9,12 +9,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import kotlinx.serialization.json.JsonObject
 import mg.gestionlocative.core.Attachment
 import mg.gestionlocative.core.Http
 import mg.gestionlocative.core.Submission
+import mg.gestionlocative.core.setAttachment
 import mg.gestionlocative.native.PdfViewer
 import mg.gestionlocative.native.PhotoPicker
 import mg.gestionlocative.native.SignaturePad
@@ -26,7 +28,7 @@ internal class ScreenFooter {
 internal class RenderContext(
     val http: Http, val session: String?, val act: (Action?) -> Unit, val replace: (String) -> Unit,
     val submit: suspend (Submission, Boolean) -> FormResult, val finish: (FormResult) -> Unit,
-    val footer: ScreenFooter, val pinForms: Boolean
+    val footer: ScreenFooter, val pinForms: Boolean, val viewportHeight: Dp
 )
 
 private fun JsonObject.children() = when (type()) {
@@ -93,6 +95,13 @@ private fun RenderElement(node: JsonObject, context: RenderContext, files: Scree
             Text(node.string("value").orEmpty(), style = style, color = color)
         }
         "button" -> if (!node.flag("pinned")) RenderButton(node, context.act)
+        "link" -> node.obj("action")?.action()?.let { action ->
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                TextButton(onClick = { context.act(action) }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text(node.string("label").orEmpty(), color = MaterialTheme.colorScheme.primary)
+                }
+            }
+        }
         "card" -> {
             val action = node.obj("action")?.action()
             val modifier = if (action == null) Modifier else Modifier.clickable { context.act(action) }
@@ -172,11 +181,14 @@ private fun RenderElement(node: JsonObject, context: RenderContext, files: Scree
         "form" -> RenderForm(node, context, files)
         "signature_pad", "photo_picker" -> node.string("key")?.let { name ->
             CaptureField(node, files.files[name], files.errors[name]) { attachment ->
-                if (attachment == null) files.files.remove(name) else files.files[name] = attachment
+                files.files.setAttachment(name, attachment)
                 files.errors.remove(name)
             }
         }
-        "pdf_viewer" -> node.string("url")?.let { PdfViewer(context.http, it, context.session, node.string("sha256")) }
+        "pdf_viewer" -> node.string("url")?.let {
+            PdfViewer(context.http, it, context.session, node.string("sha256"),
+                node.string("filename"), node.flag("exportable"), context.viewportHeight)
+        }
     }
 }
 

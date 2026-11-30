@@ -51,3 +51,10 @@ Champs (form.fields) : + placeholder ; types + money (entier, affiché "650 000"
 Formulaire : "cancel":{"label":"Annuler"} (action retour) ; submit.tone = primary|danger ; submit et cancel sont fixés en bas de l'écran.
 Actions : + logout (efface jeton, cache et file locale, puis remplace tout par /api/ui/login) ; share {text} (partage système).
 Icônes : home, money, user, file, building, camera, plus, check, warning.
+
+## Ajouts v1.2 (remplacent la règle « navigation null » de la v1.1)
+
+Navigation : "navigation":{"type":"tabs","active":"<target de l'onglet courant>","items":[...]} sur TOUS les écrans connectés, formulaires compris. "layout":"focused" = écran sans barre d'onglets (connexion, inscription, signature). La barre se masque quand le clavier est ouvert.
+Éléments : link {label, action} (lien texte discret, pas un bouton) ; pdf_viewer {url, filename, exportable} : toutes les pages affichées comme images défilantes + boutons « Enregistrer le PDF » et « Partager » ; photo_picker : aperçu de la photo (capturée ou choisie) avec « Changer la photo » et « Retirer ».
+Champ list : {"type":"list","key","label","item_placeholder","add_label","suggestions":[...],"value":[...]} lignes de texte (ajouter, supprimer, toucher une suggestion ajoute une ligne) ; envoyé comme tableau JSON de chaînes, lignes vides ignorées.
+Réponse de soumission : "message" affiché en bandeau bref.
