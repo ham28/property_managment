@@ -14,31 +14,36 @@ def navigate(path):
     return {"type": "navigate", "target": f"/api/ui/{path}"}
 
 
-def link(label, path):
-    return button(label, navigate(path))
+def link(label, path, variant="primary", *, pinned=None):
+    return button(label, navigate(path), variant, pinned=pinned)
 
 
-def submission(name, fields, endpoint, *, label="Enregistrer", method="POST", offline=False):
-    return form(name, fields, {
+def submission(name, fields, endpoint, *, label="Enregistrer", method="POST", offline=False, cancel=False, tone=None):
+    submit = {
         "label": label, "endpoint": f"/api/{endpoint}", "method": method, "offline_queue": offline,
-    })
+    }
+    if tone:
+        submit["tone"] = tone
+    return form(name, fields, submit, cancel={"label": "Annuler"} if cancel else None)
 
 
-def photo(key, label):
-    return {"type": "photo_picker", "key": key, "label": label, "required": False}
+def photo(key, label, *, hint=None):
+    element = {"type": "photo_picker", "key": key, "label": label, "required": False}
+    if hint:
+        element["hint"] = hint
+    return element
 
 
-def page(name, title, elements, *, tenant=False):
+def page(name, title, elements, *, tenant=False, root=False, subtitle=None, layout=None):
     tabs = (
-        [("Accueil", "home", "home"), ("Mes loyers", "money", "loyers"), ("Baux", "file", "baux")]
+        [("Mon loyer", "money", "mon-loyer"), ("Mon contrat", "file", "mon-contrat"), ("Compte", "user", "compte")]
         if tenant else
-        [("Accueil", "home", "home"), ("Organisations", "building", "organisations"),
-         ("Paiements à valider", "money", "paiements"), ("Baux", "file", "baux")]
+        [("Biens", "home", "biens"), ("Loyers", "money", "loyers"), ("Compte", "user", "compte")]
     )
     return screen_response(name, title, elements, {"type": "tabs", "items": [
         {"label": label, "icon": icon, "target": navigate(path)["target"]}
         for label, icon, path in tabs
-    ]})
+    ]} if root else None, subtitle=subtitle, layout=layout)
 
 
 def invalid(errors):
@@ -49,8 +54,8 @@ def form_errors(bound_form):
     return invalid({key: messages[0] for key, messages in bound_form.errors.items()})
 
 
-def success(message, path, *, token=None):
-    response = JsonResponse({"ok": True, "message": message, "next": navigate(path)})
+def success(message, path=None, *, token=None, next_action=None):
+    response = JsonResponse({"ok": True, "message": message, "next": navigate(path) if path else next_action})
     if token is not None:
         response["Authorization"] = f"Token {token.key}"
         response["Cache-Control"] = "no-store"

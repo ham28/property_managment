@@ -1,8 +1,9 @@
-from django.db.models import F
+from django.db.models import F, Q
 from django.shortcuts import get_object_or_404
 from rest_framework.exceptions import PermissionDenied
 
 from organizations.access import is_tenant, owned_leases
+from organizations.invitations import property_memberships
 from organizations.models import OrganizationMembership
 
 from .models import Lease, LeaseSignature
@@ -10,9 +11,10 @@ from .models import Lease, LeaseSignature
 
 def eligible_tenants(property):
     return OrganizationMembership.objects.filter(
+        property_memberships(property) | ~Q(invitation_code__startswith="bien:"),
         organization_id=property.organization_id, role=OrganizationMembership.Role.TENANT,
         account__is_active=True, joined_at__isnull=False, removed_at__isnull=True,
-    )
+    ).distinct()
 
 
 def party_leases(account):

@@ -1,6 +1,19 @@
 from django.utils.timezone import localtime
 
 
+MONTHS = ("janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre",
+          "octobre", "novembre", "décembre")
+
+
+def mois_fr(month):
+    return MONTHS[month - 1]
+
+
+def mois_annee(period):
+    year, month = period.split("-")
+    return f"{mois_fr(int(month)).capitalize()} {year}"
+
+
 def montant(n):
     return f"{n:,}".replace(",", " ") + " Ar"
 

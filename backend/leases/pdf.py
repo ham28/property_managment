@@ -10,8 +10,9 @@ from reportlab.platypus import Image, KeepTogether, Paragraph, SimpleDocTemplate
 
 from ui.format import datetime_fr
 
-from .articles import build_articles
+from .contract import TITLE, contract_blocks, contract_subtitle
 from .models import LeaseSignature
+from .snapshot import contract_data
 
 
 def thumbnail(source, max_width, max_height):
@@ -31,16 +32,24 @@ def thumbnail(source, max_width, max_height):
 def lease_pdf(lease, signatures, generated_at):
     output = BytesIO()
     document = SimpleDocTemplate(
-        output, pagesize=A4, leftMargin=48, rightMargin=48, topMargin=44, bottomMargin=50,
+        output, pagesize=A4, leftMargin=48, rightMargin=48, topMargin=36, bottomMargin=50,
         title="Contrat de bail", author="Gestion locative",
     )
-    styles = getSampleStyleSheet()
-    styles.add(ParagraphStyle("BailTitre", parent=styles["Title"], alignment=TA_CENTER, spaceAfter=12,
-                              textColor=colors.HexColor("#173247")))
-    styles["Heading2"].textColor = colors.HexColor("#173247")
-    styles["BodyText"].spaceBefore = 2
+    defaults = getSampleStyleSheet()
+    ink = colors.HexColor("#173247")
+    section = ParagraphStyle("section", parent=defaults["Heading2"], fontSize=11, leading=13,
+                             spaceBefore=7, spaceAfter=3, textColor=ink)
+    styles = {
+        "title": ParagraphStyle("title", parent=defaults["Title"], alignment=TA_CENTER, spaceAfter=2, textColor=ink),
+        "subtitle": ParagraphStyle("subtitle", alignment=TA_CENTER, fontSize=10, leading=12, spaceAfter=9),
+        "section": section,
+        "article": ParagraphStyle("article", parent=section, fontSize=10, leading=11, spaceBefore=4, spaceAfter=1),
+        "body": ParagraphStyle("body", parent=defaults["BodyText"], fontSize=9.5, leading=11, spaceBefore=1),
+        "timestamp": ParagraphStyle("timestamp", fontName="Times-Roman", fontSize=7, leading=9, spaceBefore=5,
+                                    textColor=colors.HexColor("#666666")),
+    }
 
-    def paragraph(value, style="BodyText"):
+    def paragraph(value, style="body"):
         return Paragraph(escape(str(value)).replace("\n", "<br/>"), styles[style])
 
     def footer(canvas, doc):
@@ -50,38 +59,26 @@ def lease_pdf(lease, signatures, generated_at):
         canvas.setFillColor(colors.HexColor("#394B59"))
         canvas.drawString(48, 28, f"Contrat de bail · Version {lease.version} · Page {doc.page}")
 
-    tenant = lease.tenant.account
-    story = [
-        paragraph("Contrat de bail", "BailTitre"),
-        paragraph(f"Document généré le {datetime_fr(generated_at)}"),
-        paragraph("Parties", "Heading2"),
-        paragraph(f"Bailleur : {lease.landlord.full_name} · {lease.landlord.phone}"),
-        paragraph(f"Locataire : {tenant.full_name} · {tenant.phone}"),
-        paragraph("Bien", "Heading2"),
-        paragraph(f"{lease.property.name} · {lease.property.get_kind_display()} · {lease.property.address}"),
-    ]
-    styles.add(ParagraphStyle("Article", parent=styles["Heading2"], fontSize=11, leading=13,
-                              spaceBefore=5, spaceAfter=2))
-    for number, (title, body) in enumerate(build_articles(lease), start=1):
-        story.extend([paragraph(f"{number}) {title}", "Article"), paragraph(body)])
+    story = [paragraph(TITLE, "title"), paragraph(contract_subtitle(lease), "subtitle")]
+    story.extend(paragraph(value, style) for value, style in contract_blocks(lease))
 
     by_role = {signature.role: signature for signature in signatures}
     columns = []
+    data = contract_data(lease)
     for role in (LeaseSignature.Role.LANDLORD, LeaseSignature.Role.TENANT):
         signature = by_role[role]
         columns.append([
-            paragraph(role.label, "Article"),
-            paragraph(signature.signer.full_name),
-            paragraph(f"Signé le {datetime_fr(signature.signed_at)}"),
+            paragraph(role.label, "article"),
+            paragraph(data[role]["name"]),
+            paragraph("Lu et approuvé"),
             Spacer(1, 5),
-            thumbnail(signature.image, 180, 58),
+            thumbnail(signature.image, 148, 46),
         ])
     table = Table([columns], colWidths=[(document.width - 12) / 2] * 2)
     table.setStyle(TableStyle([
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
-        ("BOX", (0, 0), (-1, -1), 0.5, colors.HexColor("#CCD6DD")),
-        ("LINEBEFORE", (1, 0), (1, 0), 0.5, colors.HexColor("#CCD6DD")),
     ]))
-    story.append(KeepTogether([paragraph("Signatures", "Heading2"), table]))
+    story.append(KeepTogether([paragraph("Signatures", "section"), table,
+                               paragraph(f"Document généré le {datetime_fr(generated_at)}", "timestamp")]))
     document.build(story, onFirstPage=footer, onLaterPages=footer)
     return output.getvalue()

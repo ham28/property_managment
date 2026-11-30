@@ -11,6 +11,7 @@ from rest_framework.test import APIClient
 
 from accounts.models import Account
 from leases.models import Lease
+from leases.snapshot import capture_contract
 from organizations.models import Organization, OrganizationMembership
 from payments.models import Payment, PaymentEvent, RentDue
 from properties.models import Property, PropertyItem
@@ -43,11 +44,13 @@ class WorkflowTests(TestCase):
                 organization=organization, account=tenant, role=OrganizationMembership.Role.TENANT,
                 invited_name=tenant.full_name, invited_phone=tenant.phone, joined_at=now(),
             )
-            item = Property.objects.create(organization=organization, name=organization.name,
+            item = Property.objects.create(organization=organization, name=f"Maison {tenant.full_name}",
                 kind=Property.Kind.HOUSE, address="Antananarivo", rent_amount=500, due_day=5)
             lease = Lease.objects.create(property=item, tenant=membership, landlord=organization.owner,
                 start_date=today - timedelta(days=90), end_date=today + timedelta(days=90),
                 rent_amount=500, deposit_amount=500, due_day=5, status=Lease.Status.ACTIVE)
+            lease.contract_snapshot = capture_contract(lease)
+            lease.save(update_fields=["contract_snapshot"])
             due_date = today - timedelta(days=3)
             due = RentDue.objects.create(lease=lease, period=due_date.strftime("%Y-%m"), due_date=due_date, amount=500)
             if tenant == cls.tenant:
@@ -67,6 +70,69 @@ class WorkflowTests(TestCase):
     def post(self, client, path, data=None):
         return client.post(f"/api/{path}", data or {}, format="json")
 
+    def test_account_tabs_and_logout(self):
+        owner = Account.objects.create_user("0340012345", "Compte existant")
+        client = client_for(owner)
+        page = client.get("/api/ui/compte").json()
+        self.assertEqual(page["elements"][-1]["action"], {"type": "logout"})
+        self.assertEqual([item["target"] for item in page["navigation"]["items"]],
+                         ["/api/ui/biens", "/api/ui/loyers", "/api/ui/compte"])
+        self.assertEqual([item["target"] for item in self.tenant_api.get("/api/ui/compte").json()["navigation"]["items"]],
+                         ["/api/ui/mon-loyer", "/api/ui/mon-contrat", "/api/ui/compte"])
+        self.assertTrue(Organization.objects.filter(owner=owner, name=owner.full_name).exists())
+        self.assertEqual(self.post(APIClient(), "auth/logout").status_code, 401)
+        self.assertEqual(self.post(client, "auth/logout").status_code, 204)
+        self.assertFalse(Token.objects.filter(user=owner).exists())
+        self.assertEqual(client.get("/api/ui/compte").status_code, 401)
+
+    def test_navigation_and_visible_labels_follow_mockups(self):
+        self.lease.status = Lease.Status.DRAFT
+        self.lease.save(update_fields=["status"])
+        property_url = f"/api/ui/biens/{self.item.pk}"
+        owner_screens = [
+            ("/api/ui/biens", "Mes biens", True), ("/api/ui/biens/nouveau", "Ajouter un bien", False),
+            (property_url, self.item.name, False), (f"{property_url}/modifier", "Modifier le bien", False),
+            (f"{property_url}/elements/nouveau", "État des lieux", False),
+            (f"{property_url}/locataires/nouveau", "Ajouter un locataire", False),
+            (f"{property_url}/contrat/nouveau", "Créer le contrat", False), ("/api/ui/loyers", "Loyers", True),
+            (f"/api/ui/baux/{self.lease.pk}/signature", "Signer le contrat", False),
+        ]
+        for client, screens in [
+            (self.owner_api, owner_screens),
+            (self.tenant_api, [("/api/ui/mon-loyer", "Mon loyer", True), ("/api/ui/mon-contrat", "Mon contrat", True)]),
+            (APIClient(), [("/api/ui/login", "Gestion locative", False),
+                           ("/api/ui/register", "Créer un compte", False),
+                           ("/api/ui/register/locataire", "Créer un compte", False)]),
+        ]:
+            for path, title, root in screens:
+                with self.subTest(path=path):
+                    result = client.get(path)
+                    self.assertEqual(result.status_code, 200)
+                    page = result.json()
+                    self.assertEqual(page["title"], title)
+                    self.assertEqual(page["navigation"] is not None, root)
+                    self.assert_no_legacy_copy(page)
+        for route in ("organisations", "organisations/nouvelle", "paiements", "baux", "baux/nouveau"):
+            self.assertEqual(self.owner_api.get(f"/api/ui/{route}").status_code, 404)
+        self.assertIn("invitation_code", self.post(APIClient(), "auth/register/locataire", {
+            "phone": "0340000000", "full_name": "Locataire", "password": "Exemple123",
+        }).json()["errors"])
+
+    def assert_no_legacy_copy(self, node):
+        if isinstance(node, dict):
+            self.assertNotEqual(node.get("key"), "email")
+            for key, value in node.items():
+                if key in {"title", "subtitle", "label", "hint", "placeholder", "value", "lines", "empty_text"}:
+                    for text in value if isinstance(value, list) else [value]:
+                        if isinstance(text, str):
+                            self.assertNotIn("organisation", text.casefold())
+                            self.assertNotEqual(text, "Retour")
+                elif isinstance(value, (dict, list)):
+                    self.assert_no_legacy_copy(value)
+        elif isinstance(node, list):
+            for item in node:
+                self.assert_no_legacy_copy(item)
+
     def test_owner_registration_and_login_issue_token(self):
         data = {"phone": "0340000000", "password": "Exemple123", "full_name": "Nouveau compte"}
         response = self.post(self.client, "auth/register", data)
@@ -76,38 +142,44 @@ class WorkflowTests(TestCase):
         response = self.post(self.client, "auth/login", {"phone": data["phone"], "password": data["password"]})
         self.assertEqual(response["Authorization"], token)
         response = self.client.get("/api/ui/home", headers={"Authorization": token})
-        self.assertIn("Organisations", [item["label"] for item in response.json()["navigation"]["items"]])
+        self.assertEqual([item["label"] for item in response.json()["navigation"]["items"]], ["Biens", "Loyers", "Compte"])
+        account = Account.objects.get(phone=data["phone"])
+        organization = Organization.objects.get(owner=account, name=data["full_name"])
+        self.assertTrue(organization.organizationmembership_set.filter(
+            account=account, role=OrganizationMembership.Role.OWNER,
+        ).exists())
         response = self.post(self.client, "auth/login", {"phone": data["phone"], "password": "invalide"})
         self.assertEqual(response.status_code, 400)
         self.assertIn("password", response.json()["errors"])
 
     def test_invitation_is_displayed_and_consumed_for_matching_phone(self):
-        root = f"organisations/{self.organization.pk}/locataires"
+        root = f"biens/{self.item.pk}/locataires"
         response = self.post(self.owner_api, root, {"invited_phone": "0340000000", "invited_name": "Invité"})
         self.assertEqual(response.status_code, 200)
         membership = self.organization.organizationmembership_set.get(invited_phone="0340000000")
-        code = membership.invitation_code
-        self.assertContains(self.owner_api.get(f"/api/ui/{root}"), code)
+        code = membership.invitation_code.rsplit(":", 1)[1]
+        invitation_path = response.json()["next"]["target"]
+        self.assertContains(self.owner_api.get(invitation_path), f"{code[:3]} {code[3:]}")
         payload = {"password": "Exemple123", "full_name": "Invité", "invitation_code": code}
         response = self.post(self.client, "auth/register", {**payload, "phone": "0340000001"})
         self.assertEqual(response.status_code, 400)
         self.assertIn("invitation_code", response.json()["errors"])
         self.assertFalse(Account.objects.filter(phone="0340000001").exists())
-        response = self.post(self.client, "auth/register", {**payload, "phone": "0340000000"})
+        response = self.post(self.client, "auth/register/locataire", {**payload, "phone": "0340000000"})
         self.assertEqual(response.status_code, 200)
         membership.refresh_from_db()
-        self.assertIsNone(membership.invitation_code)
+        self.assertTrue(membership.invitation_code.endswith(f":inscrit-{membership.pk}"))
         self.assertIsNotNone(membership.joined_at)
         self.assertEqual(membership.account.phone, "0340000000")
-        self.assertNotContains(self.owner_api.get(f"/api/ui/{root}"), code)
+        self.assertEqual(self.owner_api.get(invitation_path).status_code, 404)
         self.assertEqual(self.post(client_for(membership.account), "organisations", {"name": "Interdite"}).status_code, 403)
         membership.delete()
         self.assertEqual(self.post(client_for(Account.objects.get(phone="0340000000")), "organisations", {"name": "Interdite"}).status_code, 403)
 
     def test_permissions_between_organizations_and_tenants(self):
-        response = self.owner_api.get("/api/ui/organisations")
-        self.assertContains(response, self.organization.name)
-        self.assertNotContains(response, self.other_organization.name)
+        response = self.owner_api.get("/api/ui/biens")
+        self.assertContains(response, self.item.name)
+        self.assertNotContains(response, self.other_item.name)
         for path in (
             f"organisations/{self.other_organization.pk}", f"biens/{self.other_item.pk}",
             f"baux/{self.other_lease.pk}/historique",
@@ -122,7 +194,7 @@ class WorkflowTests(TestCase):
     def test_property_forms_and_error_contract(self):
         self.assertEqual(self.post(self.owner_api, "organisations", {"name": "Nouvelle organisation"}).status_code, 200)
         path = f"organisations/{self.organization.pk}/biens"
-        data = {"name": "Maison", "kind": Property.Kind.HOUSE, "address": "Tana", "rent_amount": 450, "due_day": 29}
+        data = {"name": "Maison", "kind": Property.Kind.HOUSE, "address": "Tana", "rent_amount": "650 000", "due_day": 29}
         response = self.post(self.owner_api, path, data)
         self.assertEqual(response.status_code, 400)
         self.assertEqual(set(response.json()), {"ok", "message", "errors"})
@@ -130,26 +202,31 @@ class WorkflowTests(TestCase):
         response = self.post(self.owner_api, path, {**data, "due_day": 15})
         self.assertEqual(response.status_code, 200)
         item = self.organization.property_set.get(name="Maison")
+        self.assertEqual(item.rent_amount, 650000)
         response = self.owner_api.put(f"/api/biens/{item.pk}", {**data, "due_day": 18}, format="json")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(Property.objects.get(pk=item.pk).due_day, 18)
 
     def test_home_uses_role_and_ignores_other_organizations(self):
         future_date = self.due.due_date + timedelta(days=40)
-        future = RentDue.objects.create(lease=self.lease, period=future_date.strftime("%Y-%m"),
-                                       due_date=future_date, amount=500)
+        RentDue.objects.create(lease=self.lease, period=future_date.strftime("%Y-%m"),
+                               due_date=future_date, amount=500)
         owner_home = self.owner_api.get("/api/ui/home")
         self.assertContains(owner_home, self.item.name)
         self.assertNotContains(owner_home, self.other_item.name)
-        self.assertEqual(owner_home.json()["elements"][3]["items"][0]["badge"]["label"], "En retard")
+        self.assertEqual(owner_home.json(), self.owner_api.get("/api/ui/biens").json())
+        self.assertContains(self.owner_api.get("/api/ui/loyers"), "3 jours de retard")
         tenant_home = self.tenant_api.get("/api/ui/home").json()
+        self.assertEqual(tenant_home, self.tenant_api.get("/api/ui/mon-loyer").json())
         self.assertEqual([item["target"] for item in tenant_home["navigation"]["items"]],
-                         ["/api/ui/home", "/api/ui/loyers", "/api/ui/baux"])
-        upcoming = tenant_home["elements"][1]["items"][0]
-        self.assertEqual(upcoming["title"], future.period)
-        self.assertEqual(upcoming["badge"]["label"], "À venir")
+                         ["/api/ui/mon-loyer", "/api/ui/mon-contrat", "/api/ui/compte"])
+        self.assertEqual(tenant_home["elements"][0]["amount"], "500 Ar")
+        self.assertIn("À payer", [item["badge"]["label"] for item in tenant_home["elements"][-1]["items"]]
+                      + [tenant_home["elements"][0]["badge"]["label"]])
 
     def test_item_with_optional_image_and_private_download(self):
+        self.lease.status = Lease.Status.DRAFT
+        self.lease.save(update_fields=["status"])
         path = f"biens/{self.item.pk}/elements"
         self.assertEqual(self.post(self.owner_api, path, {"label": "Porte"}).status_code, 200)
         self.assertFalse(PropertyItem.objects.get(label="Porte").entry_photo)
@@ -163,29 +240,29 @@ class WorkflowTests(TestCase):
         self.assertEqual(client_for(self.other_owner).get(url).status_code, 404)
 
     def test_payment_state_confirmation_and_event_history(self):
-        response = self.tenant_api.get("/api/ui/loyers")
-        entry = response.json()["elements"][0]["items"][0]
+        response = self.tenant_api.get("/api/ui/mon-loyer")
+        entry, pay = response.json()["elements"][:2]
         self.assertEqual(entry["badge"]["label"], "En retard")
-        self.assertIn("Jours de retard · 3", entry["lines"])
-        declaration = self.tenant_api.get(entry["action"]["target"]).json()
+        self.assertContains(self.owner_api.get("/api/ui/loyers"), "3 jours de retard")
+        declaration = self.tenant_api.get(pay["action"]["target"]).json()
         self.assertTrue(next(item["submit"]["offline_queue"] for item in declaration["elements"] if item["type"] == "form"))
         path = f"loyers/{self.due.pk}/paiements"
         response = self.post(self.tenant_api, path, {"amount": 0})
         self.assertEqual(response.status_code, 400)
         self.assertEqual(set(response.json()["errors"]), {"amount", "method"})
-        self.assertEqual(self.post(self.tenant_api, path, {"amount": 500, "method": "Espèces"}).status_code, 200)
+        self.assertEqual(self.post(self.tenant_api, path, {"amount": "1 000", "method": "Espèces"}).status_code, 200)
         payment = Payment.objects.get()
         self.assertFalse(payment.proof)
         confirmation = f"paiements/{payment.pk}/confirmer"
-        self.assertContains(self.owner_api.get("/api/ui/paiements"), payment.declared_by.full_name)
+        self.assertContains(self.owner_api.get("/api/ui/loyers"), payment.declared_by.full_name)
         self.assertEqual(self.post(client_for(self.other_owner), confirmation).status_code, 404)
         self.assertEqual(self.post(self.tenant_api, confirmation).status_code, 403)
         self.assertEqual(self.post(self.owner_api, confirmation).status_code, 200)
         self.assertEqual(self.post(self.owner_api, confirmation).status_code, 400)
         self.assertEqual(list(PaymentEvent.objects.order_by("pk").values_list("action", "actor_id")),
                          [(PaymentEvent.Action.DECLARED, self.tenant.pk), (PaymentEvent.Action.CONFIRMED, self.owner.pk)])
-        entries = self.tenant_api.get("/api/ui/loyers").json()["elements"][0]["items"]
-        self.assertEqual(entries[0]["badge"]["label"], "Payé")
+        entry = self.tenant_api.get("/api/ui/mon-loyer").json()["elements"][0]
+        self.assertEqual(entry["badge"]["label"], "Payé")
         history = self.tenant_api.get(f"/api/ui/baux/{self.lease.pk}/historique").json()["elements"][0]["items"]
         self.assertEqual([item["title"] for item in history], ["Confirmé", "Déclaré"])
 

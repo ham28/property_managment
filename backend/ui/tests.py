@@ -49,12 +49,13 @@ class ScreenTests(TestCase):
         self.assertEqual(response["WWW-Authenticate"], "Token")
 
     def test_public_screens_skip_token_authentication(self):
-        for path in ("login", "register"):
+        for path in ("login", "register", "register/locataire"):
             for headers in ({}, {"Authorization": "Token invalide"}):
                 with self.subTest(path=path, headers=headers):
                     response = self.client.get(f"/api/ui/{path}", headers=headers)
                     self.assertEqual(response.status_code, 200)
-                    self.assertEqual(response.json()["elements"][0]["submit"]["endpoint"], f"/api/auth/{path}")
+                    form = next(element for element in response.json()["elements"] if element["type"] == "form")
+                    self.assertEqual(form["submit"]["endpoint"], f"/api/auth/{path}")
 
     def test_elements_follow_contract(self):
         action = {"type": "navigate", "target": "/api/ui/ping"}

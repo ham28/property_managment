@@ -1,4 +1,6 @@
+from django.db import transaction
 from django.db.models import F
+from django.utils.timezone import now
 from django.shortcuts import get_object_or_404
 from rest_framework.exceptions import PermissionDenied
 
@@ -26,6 +28,23 @@ def require_owner(account):
 def owned_organizations(account):
     require_owner(account)
     return Organization.objects.filter(owner=account, deleted_at__isnull=True)
+
+
+def get_or_create_default_organization(account):
+    organizations = owned_organizations(account)
+    organization = organizations.order_by("pk").first()
+    if organization:
+        return organization
+    with transaction.atomic():
+        type(account).objects.filter(pk=account.pk).update(is_active=F("is_active"))
+        organization = organizations.order_by("pk").first()
+        if organization is None:
+            organization = organizations.create(owner=account, name=account.full_name)
+            organization.organizationmembership_set.create(
+                account=account, role=OrganizationMembership.Role.OWNER,
+                invited_name=account.full_name, invited_phone=account.phone, joined_at=now(),
+            )
+    return organization
 
 
 def owned_organization(account, organization_id):

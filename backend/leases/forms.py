@@ -1,11 +1,14 @@
 from django import forms
 from django.core.exceptions import ValidationError
+from ui.inputs import MoneyField
 
 from .access import eligible_tenants
 from .models import Lease
 
 
 class LeaseForm(forms.ModelForm):
+    rent_amount = MoneyField(min_value=0)
+    deposit_amount = MoneyField(min_value=0)
     class Meta:
         model = Lease
         fields = ("tenant", "start_date", "end_date", "rent_amount", "deposit_amount", "due_day", "terms_text")

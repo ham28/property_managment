@@ -1,17 +1,20 @@
 from hashlib import file_digest
 from ipaddress import ip_address
 
+from django.db import transaction
 from django.http import FileResponse, Http404, JsonResponse
 from django.shortcuts import get_object_or_404
 from rest_framework.exceptions import PermissionDenied
 
 from organizations.access import owned_property
+from properties.inventory import lock_inventory
 from ui.workflow import endpoint, form_errors, invalid, success
 
 from .access import draft_lease, eligible_tenants, party_lease, party_role
 from .forms import LeaseForm, SignatureForm
 from .models import Lease
 from .services import SignatureRejected, add_signature
+from .snapshot import capture_contract
 
 
 def draft_rows(lease):
@@ -29,7 +32,7 @@ def create(request, property_id):
     if not form.is_valid():
         return form_errors(form)
     lease = form.save()
-    return success("Brouillon créé.", f"baux/{lease.pk}")
+    return success("Brouillon créé.", f"baux/{lease.pk}/signature")
 
 
 @endpoint("PUT")
@@ -38,8 +41,10 @@ def update(request, lease_id):
     form = LeaseForm(request.data, instance=lease)
     if not form.is_valid():
         return form_errors(form)
-    if not draft_rows(lease).update(**form.cleaned_data):
-        raise locked()
+    with transaction.atomic():
+        lock_inventory(lease.property_id)
+        if not draft_rows(lease).update(**form.cleaned_data):
+            raise locked()
     return success("Brouillon modifié.", f"baux/{lease.pk}")
 
 
@@ -47,12 +52,15 @@ def update(request, lease_id):
 def send(request, lease_id):
     lease = draft_lease(request.user, lease_id)
     if not eligible_tenants(lease.property).filter(pk=lease.tenant_id).exists():
-        return invalid({"tenant": "Choisissez un locataire inscrit dans l’organisation."})
+        return invalid({"tenant": "Choisissez un locataire inscrit pour ce bien."})
     if lease.end_date < lease.start_date:
         return invalid({"end_date": "La date de fin ne peut pas précéder la date de début."})
-    if not draft_rows(lease).update(status=Lease.Status.PENDING_SIGNATURE):
-        raise locked()
-    return success("Bail envoyé pour signature.", f"baux/{lease.pk}")
+    with transaction.atomic():
+        lock_inventory(lease.property_id)
+        lease = draft_lease(request.user, lease_id)
+        if not draft_rows(lease).update(status=Lease.Status.PENDING_SIGNATURE, contract_snapshot=capture_contract(lease)):
+            raise locked()
+    return success("Bail envoyé pour signature.", next_action={"type": "refresh"})
 
 
 def check_signature(lease, role):

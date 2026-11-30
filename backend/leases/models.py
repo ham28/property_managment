@@ -21,6 +21,7 @@ class Lease(models.Model):
     deposit_amount = models.PositiveIntegerField("dépôt de garantie")
     due_day = models.PositiveSmallIntegerField("jour d’échéance", validators=[MinValueValidator(1), MaxValueValidator(28)])
     terms_text = models.TextField("clauses", blank=True)
+    contract_snapshot = models.JSONField(null=True, blank=True)
     status = models.CharField("statut", max_length=17, choices=Status.choices, default=Status.DRAFT)
     version = models.PositiveIntegerField(default=1)
     created_at = models.DateTimeField("créé le", default=now, editable=False)

@@ -10,7 +10,7 @@ from rest_framework.exceptions import NotAuthenticated
 from .registry import resolve_screen
 
 
-PUBLIC_SCREENS = {"login", "register"}
+PUBLIC_SCREENS = {"login", "register", "register/locataire"}
 
 
 class ScreenTokenAuthentication(TokenAuthentication):

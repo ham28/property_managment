@@ -19,6 +19,7 @@ from payments.models import RentDue
 from properties.models import Property, PropertyItem
 
 from .articles import build_articles
+from .contract import contract_blocks, contract_subtitle
 from .models import Lease, LeaseDocument, LeaseSignature
 
 
@@ -90,8 +91,9 @@ class LeaseFlowTests(TestCase):
 
     def test_full_workflow_and_verification(self):
         PropertyItem.objects.create(property=self.item, label="Fenêtre", description="Bon état", entry_photo=png("photo.png"))
-        screen = self.owner_api.get(f"/api/ui/biens/{self.item.pk}/baux/nouveau").json()
-        fields = {field["key"]: field for field in screen["elements"][1]["fields"]}
+        screen = self.owner_api.get(f"/api/ui/biens/{self.item.pk}/contrat/nouveau").json()
+        fields = {field["key"]: field for item in screen["elements"][2]["fields"]
+                  for field in item.get("fields", [item])}
         self.assertEqual(fields["rent_amount"]["value"], self.item.rent_amount)
         self.assertEqual(fields["due_day"]["value"], self.item.due_day)
         self.assertEqual(fields["terms_text"]["value"], "")
@@ -190,11 +192,13 @@ class LeaseFlowTests(TestCase):
         self.send(lease)
         detail = self.tenant_api.get(f"/api/ui/baux/{lease.pk}").json()["elements"]
         signature = self.tenant_api.get(f"/api/ui/baux/{lease.pk}/signature").json()["elements"]
-        self.assertEqual(detail[1:21], signature[1:21])
-        self.assertEqual(signature[1]["value"], "1) Objet")
-        self.assertEqual(signature[20]["value"], articles[-1][1])
+        self.assertEqual(signature[2]["action"]["target"], f"/api/ui/baux/{lease.pk}")
+        values = [element["value"] for element in detail if element["type"] == "text"]
+        self.assertIn("1) Objet", values)
+        self.assertIn(articles[-1][1], values)
+        self.assertIn("IV. ANNEXES", values)
         lease.terms_text = "Condition particulière."
-        self.assertEqual(build_articles(lease), [*articles, ("Clauses particulières", "Condition particulière.")])
+        self.assertEqual(build_articles(lease), articles)
 
     def test_pdf_contains_articles_and_only_two_signature_images(self):
         self.payload["rent_amount"] = 650000
@@ -215,3 +219,69 @@ class LeaseFlowTests(TestCase):
         self.assertIn(rb"1\) Objet", content)
         self.assertIn(b"650 000 Ar", content)
         self.assertEqual(content.count(b"/Subtype /Image"), 2)
+        self.assertIn(rb"I. D\311SIGNATION DES PARTIES", content)
+        self.assertIn(rb"II. D\311SIGNATION DU LOGEMENT", content)
+        approval = rb"Lu et approuv\351"
+        generated = rb"Document g\351n\351r\351 le"
+        self.assertEqual(content.count(approval), 2)
+        self.assertEqual(content.count(generated), 1)
+        self.assertGreater(content.index(generated), content.rindex(approval))
+        self.assertNotIn(rb"Sign\351 le", content)
+        self.assertNotIn(rb"Sign\351 par", content)
+        self.assertIn(b"Logement non meubl", content)
+
+    def test_furnished_contract_is_frozen_between_signatures(self):
+        self.item.furnished, self.item.surface_m2, self.item.rooms = True, 65, 3
+        self.item.save(update_fields=["furnished", "surface_m2", "rooms"])
+        window = PropertyItem.objects.create(property=self.item, label="Fenêtre", description="Texte original")
+        self.payload.update(rent_amount="650 000", deposit_amount="650 000")
+        lease = self.create()
+        self.send(lease)
+        self.assertEqual(lease.contract_snapshot["rent_amount"], 650000)
+        expected = build_articles(lease)
+        self.assertEqual(expected[5][0], "Inventaire d'entrée et état du mobilier")
+        self.assertIn("Le logement est loué meublé", expected[5][1])
+        self.assertIn(("Surface : 65 m²", "body"), list(contract_blocks(lease)))
+        self.assertIn(("Pièces : 3", "body"), list(contract_blocks(lease)))
+        self.assertIn("Logement meublé", contract_subtitle(lease))
+        self.assertEqual(self.sign(self.tenant_api, lease).status_code, 200)
+        Property.objects.filter(pk=self.item.pk).update(name="Bien modifié", furnished=False, surface_m2=99)
+        PropertyItem.objects.filter(pk=window.pk).update(description="Texte modifié")
+        Lease.objects.filter(pk=lease.pk).update(terms_text="Clauses modifiées")
+        lease.refresh_from_db()
+        self.assertEqual(build_articles(lease), expected)
+        detail = self.tenant_api.get(f"/api/ui/baux/{lease.pk}")
+        self.assertContains(detail, "Texte original")
+        self.assertNotContains(detail, "Texte modifié")
+        with patch("leases.pdf.SimpleDocTemplate", new=partial(SimpleDocTemplate, pageCompression=0)):
+            self.assertEqual(self.sign(self.owner_api, lease).status_code, 200)
+        with LeaseDocument.objects.get().pdf.open("rb") as pdf:
+            content = pdf.read()
+        self.assertIn(b"Texte original", content)
+        self.assertIn(b"Surface : 65", content)
+        self.assertNotIn(b"Surface : 99", content)
+        self.assertIn(rb"Logement meubl\351", content)
+
+    def test_inventory_writes_are_blocked_from_submission_through_activation(self):
+        lease = self.create()
+        root = f"/api/biens/{self.item.pk}/elements"
+        self.assertEqual(self.owner_api.post(root, {"label": "Porte"}, format="json").status_code, 200)
+        entry = self.item.propertyitem_set.get()
+        item_url = f"{root}/{entry.pk}"
+        self.assertEqual(self.owner_api.put(item_url, {"label": "Fenêtre"}, format="json").status_code, 200)
+        self.send(lease)
+        for status in (Lease.Status.PENDING_SIGNATURE, Lease.Status.ACTIVE):
+            lease.refresh_from_db()
+            self.assertEqual(lease.status, status)
+            responses = [
+                self.owner_api.post(root, {"label": "Table"}, format="json"),
+                self.owner_api.put(item_url, {"label": "Table"}, format="json"),
+            ]
+            for response in responses:
+                self.assertEqual(response.status_code, 403)
+                self.assertEqual(response.json()["detail"],
+                    "L'inventaire ne peut plus être modifié : un bail est en cours de signature ou actif.")
+            self.assertEqual(list(self.item.propertyitem_set.values_list("label", flat=True)), ["Fenêtre"])
+            if status == Lease.Status.PENDING_SIGNATURE:
+                self.assertEqual(self.sign(self.tenant_api, lease).status_code, 200)
+                self.assertEqual(self.sign(self.owner_api, lease).status_code, 200)

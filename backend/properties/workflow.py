@@ -1,19 +1,29 @@
 from django import forms
+from django.db import transaction
 from django.shortcuts import get_object_or_404
+from django.utils.timezone import localdate
 
-from organizations.access import owned_leases, owned_organization, owned_property
-from ui.elements import card, field, list_
+from leases.models import Lease
+from organizations.access import get_or_create_default_organization, owned_organization, owned_organizations, owned_property
+from organizations.invitations import property_memberships
+from organizations.models import OrganizationMembership
+from payments.services import RentDueState, rent_due_state
+from ui.elements import card, field, list_, row, text
 from ui.format import montant
+from ui.inputs import MoneyField, days
 from ui.registry import screen
 from ui.workflow import endpoint, form_errors, image_file, link, navigate, page, photo, submission, success
 
+from .inventory import inventory_locked, lock_inventory, require_editable_inventory
 from .models import Property, PropertyItem
 
 
 class PropertyForm(forms.ModelForm):
+    rent_amount = MoneyField(min_value=0)
+
     class Meta:
         model = Property
-        fields = ("name", "kind", "address", "description", "rent_amount", "due_day")
+        fields = ("name", "kind", "address", "description", "rent_amount", "due_day", "furnished", "surface_m2", "rooms")
 
 
 class ItemForm(forms.ModelForm):
@@ -22,60 +32,99 @@ class ItemForm(forms.ModelForm):
         fields = ("label", "description", "entry_photo")
 
 
-@screen("organisations/<int:organization_id>/biens")
-def properties_screen(request, organization_id):
-    organization = owned_organization(request.user, organization_id)
-    properties = organization.property_set.filter(archived_at__isnull=True).order_by("name", "pk")
-    return page("biens", f"Biens · {organization.name}", [
-        link("Ajouter un bien", f"organisations/{organization.pk}/biens/nouveau"),
-        list_([property_card(item) for item in properties], "Aucun bien."),
-    ])
+@screen("biens")
+def properties_screen(request):
+    get_or_create_default_organization(request.user)
+    properties = Property.objects.filter(organization__in=owned_organizations(request.user),
+                                         archived_at__isnull=True).order_by("name", "pk")
+    return page("biens", "Mes biens", [
+        list_([property_card(item) for item in properties], "Aucun bien pour le moment. Ajoutez votre premier bien."),
+        link("+ Ajouter un bien", "biens/nouveau", pinned=True),
+    ], root=True)
+
+
+def current_lease(item):
+    leases = item.lease_set.exclude(status__in=[Lease.Status.ENDED, Lease.Status.CANCELLED])
+    return (leases.filter(status=Lease.Status.ACTIVE).first()
+            or leases.order_by("-created_at", "-pk").first())
+
+
+def property_tenants(item):
+    return item.organization.organizationmembership_set.filter(
+        property_memberships(item), role=OrganizationMembership.Role.TENANT, removed_at__isnull=True,
+    ).distinct()
 
 
 def property_card(item):
-    return card(item.name, subtitle=item.get_kind_display(), lines=[item.address],
-                action=navigate(f"biens/{item.pk}"))
+    lease = current_lease(item)
+    tenant = lease.tenant if lease else property_tenants(item).order_by("pk").first()
+    rent = lease.rent_amount if lease else item.rent_amount
+    badge = None
+    if lease and lease.status == Lease.Status.ACTIVE:
+        today = localdate()
+        due = lease.rentdue_set.filter(period=f"{today:%Y-%m}").first()
+        if due:
+            state, _ = rent_due_state(due, today)
+            label, tone = {
+                RentDueState.PAID: ("Loyer payé", "success"), RentDueState.PENDING: ("À payer", "warning"),
+                RentDueState.LATE: ("En retard", "error"),
+            }[state]
+            badge = {"label": label, "tone": tone}
+    root = f"biens/{item.pk}"
+    return card(item.name, lines=[f"Locataire : {tenant.invited_name} · {montant(rent)} par mois"
+                if tenant else "Aucun locataire pour le moment"], badge=badge,
+                buttons=None if tenant else [link("Ajouter un locataire", f"{root}/locataires/nouveau", "secondary")],
+                action=navigate(root))
 
 
 @screen("biens/<int:property_id>")
 def property_screen(request, property_id):
     item = owned_property(request.user, property_id)
+    locked = inventory_locked(item)
     inventory = [
         card(entry.label, subtitle=entry.description,
-             image_url=f"/api/biens/{item.pk}/elements/{entry.pk}/photo" if entry.entry_photo else None)
+             image_url=f"/api/biens/{item.pk}/elements/{entry.pk}/photo" if entry.entry_photo else None,
+             action=None if locked else navigate(f"biens/{item.pk}/elements/{entry.pk}/modifier"))
         for entry in item.propertyitem_set.order_by("created_at", "pk")
     ]
-    histories = [
-        link(f"Historique du bail · {lease.tenant.invited_name}", f"baux/{lease.pk}/historique")
-        for lease in owned_leases(request.user).filter(property=item).select_related("tenant").order_by("pk")
-    ]
+    root = f"biens/{item.pk}"
+    lease = current_lease(item)
+    tenant = lease.tenant if lease else property_tenants(item).order_by("pk").first()
     return page("bien", item.name, [
-        card(item.get_kind_display(), subtitle=item.address, lines=[
-            item.description, f"Loyer · {montant(item.rent_amount)}", f"Jour d’échéance · {item.due_day}",
-        ]),
-        link("Modifier le bien", f"biens/{item.pk}/modifier"),
-        link("Ajouter un élément", f"biens/{item.pk}/elements/nouveau"),
-        list_(inventory, "Aucun élément."), *histories,
-    ])
+        text("Locataire", "label"),
+        card(tenant.invited_name, lines=[tenant.invited_phone]) if tenant else
+        link("Ajouter un locataire", f"{root}/locataires/nouveau", "secondary"),
+        text("État des lieux", "label"), list_(inventory, "Aucun élément."),
+        text("L’état des lieux est verrouillé.") if locked else link("Ajouter un élément", f"{root}/elements/nouveau"),
+        text("Contrat", "label"),
+        *([text(lease.get_status_display()), link("Voir le contrat", f"baux/{lease.pk}")] if lease else
+          [link("Créer le contrat", f"{root}/contrat/nouveau")]),
+        link("Modifier le bien", f"{root}/modifier", "secondary"),
+    ], subtitle=item.address)
 
 
 def property_fields(item=None):
     return [
-        field("name", "Nom", required=True, value=item.name if item else None),
+        field("name", "Nom du bien", required=True, value=item.name if item else None,
+              placeholder="Ex. Appartement Ambohimanarina"),
         field("kind", "Type", "select", True, value=item.kind if item else None,
-              options=[{"value": value, "label": label} for value, label in Property.Kind.choices]),
-        field("address", "Adresse", required=True, value=item.address if item else None),
-        field("description", "Description", "textarea", value=item.description if item else None),
-        field("rent_amount", "Loyer (Ar)", "number", True, value=item.rent_amount if item else None),
-        field("due_day", "Jour d’échéance", "number", True, value=item.due_day if item else None, hint="De 1 à 28."),
+              options=[{"value": value, "label": label} for value, label in reversed(Property.Kind.choices)]),
+        field("furnished", "Logement meublé", "switch", value=item.furnished if item else False),
+        field("address", "Adresse", required=True, value=item.address if item else None, placeholder="Quartier, ville"),
+        row(field("rent_amount", "Loyer (Ar)", "money", True, value=item.rent_amount if item else None, placeholder="650 000"),
+            field("due_day", "Jour de paiement", "select", True, value=item.due_day if item else None, options=days())),
+        row(field("surface_m2", "Surface (m²)", "number", value=item.surface_m2 if item else None, placeholder="Facultatif"),
+            field("rooms", "Pièces", "number", value=item.rooms if item else None, placeholder="Facultatif")),
+        field("description", "Description (facultatif)", "textarea", value=item.description if item else None,
+              placeholder="Ex. Séjour, 2 chambres, cuisine"),
     ]
 
 
-@screen("organisations/<int:organization_id>/biens/nouveau")
-def property_create_screen(request, organization_id):
-    organization = owned_organization(request.user, organization_id)
-    return page("bien_creation", "Nouveau bien", [
-        submission("bien", property_fields(), f"organisations/{organization.pk}/biens"),
+@screen("biens/nouveau")
+def property_create_screen(request):
+    organization = get_or_create_default_organization(request.user)
+    return page("bien_creation", "Ajouter un bien", [
+        submission("bien", property_fields(), f"organisations/{organization.pk}/biens", label="Ajouter le bien", cancel=True),
     ])
 
 
@@ -83,22 +132,35 @@ def property_create_screen(request, organization_id):
 def property_edit_screen(request, property_id):
     item = owned_property(request.user, property_id)
     return page("bien_modification", "Modifier le bien", [
-        submission("bien", property_fields(item), f"biens/{item.pk}", method="PUT"),
+        submission("bien", property_fields(item), f"biens/{item.pk}", method="PUT", cancel=True),
     ])
 
 
 @screen("biens/<int:property_id>/elements/nouveau")
-def item_screen(request, property_id):
-    item = owned_property(request.user, property_id)
-    return page("element_creation", "Nouvel élément", [
-        photo("entry_photo", "Photo d’entrée"),
-        submission("element", [field("label", "Libellé", required=True),
-            field("description", "Description", "textarea")], f"biens/{item.pk}/elements"),
-    ])
+@screen("biens/<int:property_id>/elements/<int:item_id>/modifier")
+def item_screen(request, property_id, item_id=None):
+    property = owned_property(request.user, property_id)
+    require_editable_inventory(property)
+    entry = get_object_or_404(property.propertyitem_set, pk=item_id) if item_id is not None else None
+    endpoint_path = f"biens/{property.pk}/elements"
+    return page("element_modification" if entry else "element_creation", "État des lieux", [
+        photo("entry_photo", "Photo (facultatif)", hint="La photo sert de preuve de l'état à l'entrée."),
+        submission("element", [field("label", "Élément", required=True, value=entry.label if entry else None,
+                                     placeholder="Ex. Fenêtre du séjour"),
+            field("description", "Description de l'état", "textarea", value=entry.description if entry else None,
+                  placeholder="Ex. Deux battants. Vitrage intact.")],
+            f"{endpoint_path}/{entry.pk}" if entry else endpoint_path, method="PUT" if entry else "POST",
+            label="Enregistrer" if entry else "Ajouter à l'état des lieux", cancel=True),
+    ], subtitle="Modifier un élément du bien" if entry else "Ajouter un élément du bien")
 
 
 def save_property(request, item):
-    bound = PropertyForm(request.data, instance=item)
+    data = request.data.copy()
+    if item.pk:
+        for key in ("furnished", "surface_m2", "rooms"):
+            if key not in data:
+                data[key] = getattr(item, key)
+    bound = PropertyForm(data, instance=item)
     if not bound.is_valid():
         return form_errors(bound)
     bound.save()
@@ -118,12 +180,26 @@ def update_property(request, property_id):
 
 @endpoint("POST")
 def create_item(request, property_id):
-    item = owned_property(request.user, property_id)
-    bound = ItemForm(request.data, request.FILES, instance=PropertyItem(property=item))
-    if not bound.is_valid():
-        return form_errors(bound)
-    bound.save()
-    return success("Élément ajouté.", f"biens/{item.pk}")
+    return save_item(request, property_id)
+
+
+@endpoint("PUT")
+def update_item(request, property_id, item_id):
+    return save_item(request, property_id, item_id)
+
+
+def save_item(request, property_id, item_id=None):
+    property = owned_property(request.user, property_id)
+    with transaction.atomic():
+        lock_inventory(property.pk)
+        require_editable_inventory(property)
+        entry = (get_object_or_404(property.propertyitem_set, pk=item_id)
+                 if item_id is not None else PropertyItem(property=property))
+        bound = ItemForm(request.data, request.FILES, instance=entry)
+        if not bound.is_valid():
+            return form_errors(bound)
+        bound.save()
+    return success("Élément modifié." if item_id is not None else "Élément ajouté.", f"biens/{property.pk}")
 
 
 @endpoint("GET")
