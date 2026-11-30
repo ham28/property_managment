@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "screen": "pdf",
+  "title": "Document PDF",
+  "navigation": {
+    "type": "tabs",
+    "items": [
+      {
+        "label": "Accueil",
+        "icon": "home",
+        "target": "/api/ui/home"
+      },
+      {
+        "label": "Biens",
+        "icon": "building",
+        "target": "/api/ui/biens"
+      }
+    ]
+  },
+  "elements": [
+    {
+      "type": "pdf_viewer",
+      "url": "/mock/exemple.pdf"
+    },
+    {
+      "type": "button",
+      "label": "Ouvrir le PDF",
+      "variant": "secondary",
+      "action": {
+        "type": "open_pdf",
+        "url": "/mock/exemple.pdf"
+      }
+    }
+  ]
+}

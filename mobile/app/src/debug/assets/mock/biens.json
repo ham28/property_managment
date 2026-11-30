@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "screen": "biens",
+  "title": "Liste des biens",
+  "navigation": {
+    "type": "tabs",
+    "items": [
+      {
+        "label": "Accueil",
+        "icon": "home",
+        "target": "/api/ui/home"
+      },
+      {
+        "label": "Biens",
+        "icon": "building",
+        "target": "/api/ui/biens"
+      }
+    ]
+  },
+  "elements": [
+    {
+      "type": "list",
+      "empty_text": "Aucun bien",
+      "items": [
+        {
+          "type": "card",
+          "title": "Appartement",
+          "subtitle": "Antananarivo",
+          "lines": [
+            "2 pièces"
+          ],
+          "badge": {
+            "label": "Exemple",
+            "tone": "neutral"
+          },
+          "action": {
+            "type": "navigate",
+            "target": "/api/ui/photo"
+          }
+        }
+      ]
+    }
+  ]
+}

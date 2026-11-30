@@ -1,0 +1,59 @@
+from django.conf import settings
+from django.core.validators import MaxValueValidator, MinValueValidator
+from django.db import models
+from django.utils.timezone import now
+
+
+class Lease(models.Model):
+    class Status(models.TextChoices):
+        DRAFT = "draft", "Brouillon"
+        PENDING_SIGNATURE = "pending_signature", "En attente de signature"
+        ACTIVE = "active", "Actif"
+        ENDED = "ended", "Terminé"
+        CANCELLED = "cancelled", "Annulé"
+
+    property = models.ForeignKey("properties.Property", models.PROTECT, verbose_name="bien")
+    tenant = models.ForeignKey("organizations.OrganizationMembership", models.PROTECT, verbose_name="locataire")
+    landlord = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, verbose_name="bailleur")
+    start_date = models.DateField("date de début")
+    end_date = models.DateField("date de fin")
+    rent_amount = models.PositiveIntegerField("loyer")
+    deposit_amount = models.PositiveIntegerField("dépôt de garantie")
+    due_day = models.PositiveSmallIntegerField("jour d’échéance", validators=[MinValueValidator(1), MaxValueValidator(28)])
+    terms_text = models.TextField("clauses", blank=True)
+    status = models.CharField("statut", max_length=17, choices=Status.choices, default=Status.DRAFT)
+    version = models.PositiveIntegerField(default=1)
+    created_at = models.DateTimeField("créé le", default=now, editable=False)
+    activated_at = models.DateTimeField("activé le", null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=models.Q(due_day__range=(1, 28)), name="lease_due_day_range"),
+        ]
+
+
+class LeaseSignature(models.Model):
+    class Role(models.TextChoices):
+        LANDLORD = "landlord", "Bailleur"
+        TENANT = "tenant", "Locataire"
+
+    lease = models.ForeignKey(Lease, models.CASCADE, verbose_name="bail")
+    signer = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, verbose_name="signataire")
+    role = models.CharField("rôle", max_length=8, choices=Role.choices)
+    version = models.PositiveIntegerField("version du bail")
+    image = models.ImageField("signature", upload_to="signatures/")
+    signed_at = models.DateTimeField("signé le", default=now, editable=False)
+    ip = models.GenericIPAddressField("adresse IP", null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["lease", "role", "version"], name="unique_signature_per_lease_version"),
+        ]
+
+
+class LeaseDocument(models.Model):
+    lease = models.ForeignKey(Lease, models.CASCADE, verbose_name="bail")
+    version = models.PositiveIntegerField()
+    pdf = models.FileField(upload_to="baux/")
+    sha256 = models.CharField(max_length=64)
+    generated_at = models.DateTimeField("généré le", default=now, editable=False)

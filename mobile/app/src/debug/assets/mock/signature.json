@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "screen": "signature",
+  "title": "Signature",
+  "navigation": {
+    "type": "tabs",
+    "items": [
+      {
+        "label": "Accueil",
+        "icon": "home",
+        "target": "/api/ui/home"
+      },
+      {
+        "label": "Biens",
+        "icon": "building",
+        "target": "/api/ui/biens"
+      }
+    ]
+  },
+  "elements": [
+    {
+      "type": "signature_pad",
+      "key": "signature",
+      "label": "Signez dans le cadre",
+      "required": true
+    },
+    {
+      "type": "form",
+      "id": "signature",
+      "fields": [],
+      "submit": {
+        "label": "Enregistrer",
+        "endpoint": "/mock/signature",
+        "method": "POST",
+        "offline_queue": true
+      }
+    }
+  ]
+}

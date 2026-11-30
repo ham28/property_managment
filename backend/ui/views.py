@@ -1,0 +1,43 @@
+from hashlib import sha256
+
+from django.http import HttpResponseNotModified, JsonResponse
+from django.utils.cache import patch_cache_control, patch_vary_headers
+from django.utils.http import parse_etags
+from rest_framework.authentication import TokenAuthentication
+from rest_framework.decorators import api_view, authentication_classes, permission_classes
+from rest_framework.exceptions import NotAuthenticated
+
+from .registry import resolve_screen
+
+
+PUBLIC_SCREENS = {"login", "register"}
+
+
+class ScreenTokenAuthentication(TokenAuthentication):
+    def authenticate(self, request):
+        if request.parser_context["kwargs"]["path"] in PUBLIC_SCREENS:
+            return None
+        return super().authenticate(request)
+
+
+@api_view(["GET"])
+@authentication_classes([ScreenTokenAuthentication])
+@permission_classes([])
+def ui_screen(request, path):
+    if path not in PUBLIC_SCREENS and not request.user.is_authenticated:
+        raise NotAuthenticated("Un jeton d’authentification est requis.")
+
+    match = resolve_screen(path)
+    if match is None:
+        return JsonResponse({"detail": "Écran introuvable."}, status=404)
+
+    response = JsonResponse(match.func(request, **match.kwargs))
+    etag = f'"{sha256(response.content).hexdigest()}"'
+    candidates = parse_etags(request.headers.get("If-None-Match", ""))
+    if any(candidate == "*" or candidate.removeprefix("W/") == etag for candidate in candidates):
+        response = HttpResponseNotModified()
+
+    response["ETag"] = etag
+    patch_cache_control(response, private=True, no_cache=True)
+    patch_vary_headers(response, ["Authorization"])
+    return response

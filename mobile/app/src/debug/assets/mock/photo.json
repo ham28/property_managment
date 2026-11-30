@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "screen": "photo",
+  "title": "Photo du bien",
+  "navigation": {
+    "type": "tabs",
+    "items": [
+      {
+        "label": "Accueil",
+        "icon": "home",
+        "target": "/api/ui/home"
+      },
+      {
+        "label": "Biens",
+        "icon": "building",
+        "target": "/api/ui/biens"
+      }
+    ]
+  },
+  "elements": [
+    {
+      "type": "photo_picker",
+      "key": "photo",
+      "label": "Photo d’entrée",
+      "required": true
+    },
+    {
+      "type": "form",
+      "id": "photo",
+      "fields": [
+        {
+          "key": "label",
+          "label": "Libellé",
+          "type": "text",
+          "required": true
+        },
+        {
+          "key": "note",
+          "label": "Description",
+          "type": "textarea",
+          "required": false
+        }
+      ],
+      "submit": {
+        "label": "Enregistrer",
+        "endpoint": "/mock/photo",
+        "method": "POST",
+        "offline_queue": true
+      }
+    }
+  ]
+}

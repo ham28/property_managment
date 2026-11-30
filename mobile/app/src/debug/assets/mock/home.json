@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "screen": "home",
+  "title": "Accueil",
+  "navigation": {
+    "type": "tabs",
+    "items": [
+      {
+        "label": "Accueil",
+        "icon": "home",
+        "target": "/api/ui/home"
+      },
+      {
+        "label": "Biens",
+        "icon": "building",
+        "target": "/api/ui/biens"
+      }
+    ]
+  },
+  "elements": [
+    {
+      "type": "container",
+      "children": [
+        {
+          "type": "text",
+          "value": "Explorez les écrans de démonstration.",
+          "variant": "body"
+        },
+        {
+          "type": "progress",
+          "value": 60,
+          "label": "Exemple de progression"
+        },
+        {
+          "type": "divider"
+        },
+        {
+          "type": "menu",
+          "items": [
+            {
+              "label": "Ajouter une photo",
+              "icon": "camera",
+              "action": {
+                "type": "navigate",
+                "target": "/api/ui/photo"
+              }
+            },
+            {
+              "label": "Signer",
+              "icon": "check",
+              "action": {
+                "type": "navigate",
+                "target": "/api/ui/signature"
+              }
+            },
+            {
+              "label": "Lire un PDF",
+              "icon": "file",
+              "action": {
+                "type": "navigate",
+                "target": "/api/ui/pdf"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

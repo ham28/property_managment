@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "screen": "login",
+  "title": "Connexion",
+  "navigation": null,
+  "elements": [
+    {
+      "type": "form",
+      "id": "login",
+      "fields": [
+        {
+          "key": "phone",
+          "label": "Téléphone",
+          "type": "phone",
+          "required": true
+        },
+        {
+          "key": "password",
+          "label": "Mot de passe",
+          "type": "password",
+          "required": true
+        }
+      ],
+      "submit": {
+        "label": "Se connecter",
+        "endpoint": "/mock/login",
+        "method": "POST",
+        "offline_queue": false
+      }
+    }
+  ]
+}

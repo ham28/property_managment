@@ -1,0 +1,86 @@
+from collections.abc import Mapping
+from functools import wraps
+
+from django.http import FileResponse, Http404, JsonResponse
+from rest_framework.authentication import TokenAuthentication
+from rest_framework.decorators import api_view, authentication_classes, permission_classes
+from rest_framework.exceptions import ParseError
+from rest_framework.permissions import AllowAny, IsAuthenticated
+
+from .elements import button, form, screen_response
+
+
+def navigate(path):
+    return {"type": "navigate", "target": f"/api/ui/{path}"}
+
+
+def link(label, path):
+    return button(label, navigate(path))
+
+
+def submission(name, fields, endpoint, *, label="Enregistrer", method="POST", offline=False):
+    return form(name, fields, {
+        "label": label, "endpoint": f"/api/{endpoint}", "method": method, "offline_queue": offline,
+    })
+
+
+def photo(key, label):
+    return {"type": "photo_picker", "key": key, "label": label, "required": False}
+
+
+def page(name, title, elements, *, tenant=False):
+    tabs = (
+        [("Accueil", "home", "home"), ("Mes loyers", "money", "loyers"), ("Baux", "file", "baux")]
+        if tenant else
+        [("Accueil", "home", "home"), ("Organisations", "building", "organisations"),
+         ("Paiements à valider", "money", "paiements"), ("Baux", "file", "baux")]
+    )
+    return screen_response(name, title, elements, {"type": "tabs", "items": [
+        {"label": label, "icon": icon, "target": navigate(path)["target"]}
+        for label, icon, path in tabs
+    ]})
+
+
+def invalid(errors):
+    return JsonResponse({"ok": False, "message": "Vérifiez le formulaire.", "errors": errors}, status=400)
+
+
+def form_errors(bound_form):
+    return invalid({key: messages[0] for key, messages in bound_form.errors.items()})
+
+
+def success(message, path, *, token=None):
+    response = JsonResponse({"ok": True, "message": message, "next": navigate(path)})
+    if token is not None:
+        response["Authorization"] = f"Token {token.key}"
+        response["Cache-Control"] = "no-store"
+    return response
+
+
+def image_file(image):
+    if not image:
+        raise Http404("Photo indisponible.")
+    try:
+        response = FileResponse(image.open("rb"))
+    except FileNotFoundError as error:
+        raise Http404("Photo indisponible.") from error
+    response["Cache-Control"] = "private, no-store"
+    response["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
+def endpoint(method, *, public=False):
+    def decorate(handler):
+        @api_view([method])
+        @authentication_classes([] if public else [TokenAuthentication])
+        @permission_classes([AllowAny if public else IsAuthenticated])
+        @wraps(handler)
+        def view(request, *args, **kwargs):
+            try:
+                if method in {"POST", "PUT"} and not isinstance(request.data, Mapping):
+                    return invalid({"__all__": "Le corps de la demande doit être un objet."})
+                return handler(request, *args, **kwargs)
+            except ParseError:
+                return invalid({"__all__": "Le corps de la demande est invalide."})
+        return view
+    return decorate

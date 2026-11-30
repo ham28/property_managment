@@ -1,0 +1,207 @@
+package mg.gestionlocative.native
+
+import android.graphics.Bitmap
+import android.content.ClipData
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.ext.SdkExtensions
+import android.provider.MediaStore
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import java.io.File
+import java.util.UUID
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import mg.gestionlocative.MainActivity
+import mg.gestionlocative.core.Attachment
+
+@Composable
+internal fun PhotoPicker(label: String, current: Attachment?, change: (Attachment?) -> Unit) {
+    val context = LocalContext.current as MainActivity
+    val scope = rememberCoroutineScope()
+    val folder = remember { File(context.cacheDir, "captures").apply { mkdirs() } }
+    val picker = rememberSaveable { UUID.randomUUID().toString() }
+    var failure by remember { mutableStateOf(false) }
+    var importing by remember { mutableStateOf(false) }
+    fun importImage(uri: Uri?) {
+        if (uri != null) {
+            failure = false
+            importing = true
+            scope.launch {
+                try {
+                    val attachment = withContext(Dispatchers.IO) {
+                        val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
+                        val extension = android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mime) ?: "img"
+                        val capture = File.createTempFile("photo-", ".$extension", folder)
+                        try {
+                            requireNotNull(context.contentResolver.openInputStream(uri)).use { input ->
+                                capture.outputStream().use { input.copyTo(it) }
+                            }
+                            Attachment(capture, mime)
+                        } catch (error: Exception) {
+                            capture.delete()
+                            throw error
+                        }
+                    }
+                    change(attachment)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    failure = true
+                } finally {
+                    importing = false
+                }
+            }
+        }
+    }
+    val listener by rememberUpdatedState<(MainActivity.PhotoResult) -> Unit> { result ->
+        val image = result.file?.let(::File)
+        if (image != null) {
+            if (result.accepted && image.length() > 0) change(Attachment(image, "image/jpeg"))
+            else image.delete()
+        } else if (result.accepted) {
+            importImage(result.uri)
+        }
+    }
+    DisposableEffect(context, picker) {
+        context.listenForPhoto(picker) { listener(it) }
+        onDispose { context.stopListeningForPhoto(picker) }
+    }
+    Text(label)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(enabled = !importing, onClick = {
+            failure = false
+            var capture: File? = null
+            try {
+                capture = File.createTempFile("photo-", ".jpg", folder)
+                val image = capture
+                val uri = Uri.Builder().scheme("content").authority("${context.packageName}.photos")
+                    .appendPath(image.name).build()
+                val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
+                    .putExtra(MediaStore.EXTRA_OUTPUT, uri)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                intent.clipData = ClipData.newRawUri("Photo", uri)
+                context.pickPhoto(picker, intent, image.absolutePath)
+            } catch (_: Exception) {
+                capture?.delete()
+                failure = true
+            }
+        }) { Text("Prendre une photo") }
+        OutlinedButton(enabled = !importing, onClick = {
+            failure = false
+            try {
+                val documents = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("image/*")
+                val pickerAvailable = Build.VERSION.SDK_INT >= 33 ||
+                    (Build.VERSION.SDK_INT >= 30 && SdkExtensions.getExtensionVersion(30) >= 2)
+                if (pickerAvailable) {
+                    try {
+                        context.pickPhoto(picker, Intent(MediaStore.ACTION_PICK_IMAGES).setType("image/*"))
+                    } catch (_: android.content.ActivityNotFoundException) {
+                        context.pickPhoto(picker, documents)
+                    }
+                } else {
+                    context.pickPhoto(picker, documents)
+                }
+            } catch (_: Exception) {
+                failure = true
+            }
+        }) { Text("Choisir") }
+    }
+    if (current != null) TextButton(onClick = { change(null) }) { Text("Retirer la photo") }
+    if (failure) Text("Impossible d’ouvrir la photo.", color = MaterialTheme.colorScheme.error)
+}
+
+@Composable
+internal fun SignaturePad(label: String, current: Attachment?, change: (Attachment?) -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val strokes = remember { mutableStateListOf<List<Offset>>() }
+    var size by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+    var failure by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    Text(label)
+    Canvas(Modifier.fillMaxWidth().height(150.dp).background(Color.White).pointerInput(Unit) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            down.consume()
+            size = this.size
+            val index = strokes.size
+            strokes.add(listOf(down.position))
+            do {
+                val event = awaitPointerEvent()
+                val point = event.changes.firstOrNull { it.id == down.id } ?: break
+                if (point.position != point.previousPosition && index < strokes.size) {
+                    strokes[index] = strokes[index] + point.position
+                }
+                point.consume()
+            } while (point.pressed)
+        }
+    }) {
+        strokes.forEach { stroke ->
+            if (stroke.size == 1) drawCircle(Color.Black, 2f, stroke.first())
+            stroke.zipWithNext().forEach { (a, b) -> drawLine(Color.Black, a, b, 4f, StrokeCap.Round) }
+        }
+    }
+    Row {
+        TextButton(enabled = !saving, onClick = { strokes.clear(); change(null) }) { Text("Effacer") }
+        OutlinedButton(enabled = strokes.isNotEmpty() && !saving, onClick = {
+            val snapshot = strokes.toList()
+            val dimensions = size
+            failure = false
+            saving = true
+            scope.launch {
+                try {
+                    val attachment = withContext(Dispatchers.IO) {
+                        val output = File.createTempFile("signature-", ".png", context.cacheDir)
+                        val bitmap = Bitmap.createBitmap(dimensions.width, dimensions.height, Bitmap.Config.ARGB_8888)
+                        try {
+                            val canvas = android.graphics.Canvas(bitmap)
+                            canvas.drawColor(android.graphics.Color.WHITE)
+                            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                                strokeWidth = 4f
+                                strokeCap = android.graphics.Paint.Cap.ROUND
+                            }
+                            snapshot.forEach { stroke ->
+                                if (stroke.size == 1) canvas.drawCircle(stroke.first().x, stroke.first().y, 2f, paint)
+                                stroke.zipWithNext().forEach { (a, b) -> canvas.drawLine(a.x, a.y, b.x, b.y, paint) }
+                            }
+                            output.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+                            Attachment(output, "image/png")
+                        } catch (error: Exception) {
+                            output.delete()
+                            throw error
+                        } finally {
+                            bitmap.recycle()
+                        }
+                    }
+                    change(attachment)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    failure = true
+                } finally {
+                    saving = false
+                }
+            }
+        }) { Text("Valider la signature") }
+    }
+    if (current != null) Text("Signature jointe.")
+    if (failure) Text("Impossible d’enregistrer la signature.", color = MaterialTheme.colorScheme.error)
+}
