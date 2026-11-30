@@ -4,21 +4,40 @@ from ui.inputs import MoneyField
 
 from .access import eligible_tenants
 from .models import Lease
+from .snapshot import clause_lines
+
+
+class ClauseListField(forms.Field):
+    def to_python(self, value):
+        if value is None:
+            return []
+        if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
+            raise ValidationError("Saisissez une liste de clauses.")
+        return clause_lines("\n".join(value))
 
 
 class LeaseForm(forms.ModelForm):
     rent_amount = MoneyField(min_value=0)
     deposit_amount = MoneyField(min_value=0)
+    clauses = ClauseListField(required=False)
+
     class Meta:
         model = Lease
         fields = ("tenant", "start_date", "end_date", "rent_amount", "deposit_amount", "due_day", "terms_text")
 
     def __init__(self, data, *, instance):
         super().__init__(data, instance=instance)
+        self.fields.pop("terms_text")
         self.fields["tenant"].queryset = eligible_tenants(instance.property)
 
     def clean(self):
         data = super().clean()
+        if "clauses" in data:
+            clauses = data.pop("clauses")
+            legacy = self.data.get("terms_text", "")
+            if "clauses" not in self.data and isinstance(legacy, str):
+                clauses = clause_lines(legacy)
+            data["terms_text"] = "\n".join(clauses)
         start, end = data.get("start_date"), data.get("end_date")
         if start and end and end < start:
             self.add_error("end_date", "La date de fin ne peut pas précéder la date de début.")

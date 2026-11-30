@@ -58,6 +58,13 @@ def owned_property(account, property_id):
     )
 
 
+def active_tenants(organization_id):
+    return OrganizationMembership.objects.filter(
+        organization_id=organization_id, role=OrganizationMembership.Role.TENANT,
+        account__is_active=True, joined_at__isnull=False, removed_at__isnull=True,
+    )
+
+
 def tenant_leases(account):
     return Lease.objects.filter(
         tenant__account=account, tenant__role=OrganizationMembership.Role.TENANT,

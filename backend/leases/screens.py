@@ -3,7 +3,7 @@ from datetime import date
 from rest_framework.exceptions import PermissionDenied
 
 from organizations.access import is_tenant, owned_property
-from ui.elements import card, field, list_, progress, row, text
+from ui.elements import card, field, list_, list_field, pdf_viewer, progress, row, text
 from ui.format import date_fr, montant
 from ui.inputs import days
 from ui.registry import screen
@@ -11,8 +11,8 @@ from ui.workflow import link, page, submission
 
 from .access import draft_lease, eligible_tenants, party_lease, party_leases, party_role
 from .contract import TITLE, contract_blocks, contract_subtitle
-from .models import Lease
-from .snapshot import contract_data
+from .models import Lease, LeaseSignature
+from .snapshot import clause_lines, contract_data
 from .views import check_signature, current_document
 
 
@@ -29,8 +29,11 @@ def lease_fields(property, lease=None):
             field("deposit_amount", "Caution (Ar)", "money", True, value=lease.deposit_amount if lease else property.rent_amount)),
         field("due_day", "Jour de paiement", "select", True,
               value=lease.due_day if lease else property.due_day, options=days()),
-        field("terms_text", "Clauses particulières (facultatif)", "textarea", value=lease.terms_text if lease else "",
-              placeholder="Ex. Animaux acceptés"),
+        list_field("clauses", "Clauses particulières (facultatif)",
+                   item_placeholder="Ex. Pas d'animaux de compagnie", add_label="Ajouter une clause",
+                   suggestions=["Pas d'animaux de compagnie", "Pas de tapage nocturne",
+                                "Interdiction de fumer à l'intérieur"],
+                   value=clause_lines(lease.terms_text) if lease else []),
     ]
 
 
@@ -66,18 +69,26 @@ def summary(lease):
                 lines=[f"{montant(data['rent_amount'])} par mois", f"Du {start} au {end}"])
 
 
-def lease_link(lease, user, *, pdf=False):
+def signature_link(lease, user):
     root = f"baux/{lease.pk}"
     if lease.status == Lease.Status.DRAFT:
-        return link("Continuer", f"{root}/signature")
+        return link("Continuer", f"{root}/relecture")
     if lease.status == Lease.Status.PENDING_SIGNATURE:
         if not lease.leasesignature_set.filter(role=party_role(lease, user), version=lease.version).exists():
             return link("Signer le contrat", f"{root}/signature")
         return text("Votre signature est enregistrée.")
-    if lease.status in {Lease.Status.ACTIVE, Lease.Status.ENDED}:
-        if lease.leasedocument_set.filter(version=lease.version).exists():
-            return link("Voir le contrat", f"{root}/pdf" if pdf else root)
-    return text(lease.get_status_display())
+    return None
+
+
+def lease_actions(lease, user):
+    root = f"baux/{lease.pk}"
+    actions = []
+    if signature := signature_link(lease, user):
+        actions.append(signature)
+    if (lease.status in {Lease.Status.DRAFT, Lease.Status.PENDING_SIGNATURE}
+        or lease.leasedocument_set.filter(version=lease.version).exists()):
+        actions.append(link("Voir le contrat", f"{root}/apercu", "secondary"))
+    return actions
 
 
 @screen("mon-contrat")
@@ -86,10 +97,10 @@ def tenant_contract(request):
         raise PermissionDenied("Cet écran est réservé aux locataires.")
     leases = party_leases(request.user).exclude(status=Lease.Status.ENDED)
     lease = leases.filter(status=Lease.Status.ACTIVE).first() or leases.order_by("-created_at", "-pk").first()
-    elements = [summary(lease), lease_link(lease, request.user, pdf=True)] if lease else [
+    elements = [summary(lease), *lease_actions(lease, request.user)] if lease else [
         list_([], "Aucun contrat pour le moment."),
     ]
-    return page("mon_contrat", "Mon contrat", elements, tenant=True, root=True)
+    return page("mon_contrat", "Mon contrat", elements, tenant=True, active="mon-contrat")
 
 
 @screen("baux/<int:lease_id>")
@@ -97,35 +108,61 @@ def detail_screen(request, lease_id):
     lease = party_lease(request.user, lease_id)
     root = f"baux/{lease.pk}"
     elements = [summary(lease), text(TITLE, "title"), text(contract_subtitle(lease)), *contract_elements(lease),
-                lease_link(lease, request.user, pdf=True)]
+                *lease_actions(lease, request.user)]
     if lease.status == Lease.Status.DRAFT:
         elements.append(link("Modifier le contrat", f"{root}/modifier", "secondary"))
     elif lease.status in {Lease.Status.ACTIVE, Lease.Status.ENDED}:
         elements.append(link("Historique des paiements", f"{root}/historique", "secondary"))
-    return page("bail", "Détail du contrat", elements)
+    return contract_page(request, "bail", "Détail du contrat", elements)
+
+
+def contract_page(request, name, title, elements, **options):
+    tenant = is_tenant(request.user)
+    return page(name, title, elements, tenant=tenant, active="mon-contrat" if tenant else "biens", **options)
+
+
+def preview_element(lease, *, exportable=True):
+    if lease.status in {Lease.Status.DRAFT, Lease.Status.PENDING_SIGNATURE}:
+        return pdf_viewer(f"/api/leases/{lease.pk}/preview", f"contrat-bail-{lease.pk}.pdf", exportable=exportable)
+    document = current_document(lease)
+    return pdf_viewer(f"/api/leases/{lease.pk}/pdf", f"contrat-bail-{lease.pk}.pdf",
+                      sha256=document.sha256, exportable=exportable)
+
+
+@screen("baux/<int:lease_id>/relecture")
+def review_screen(request, lease_id):
+    lease = draft_lease(request.user, lease_id)
+    root = f"baux/{lease.pk}"
+    return contract_page(request, "bail_relecture", "Relire le contrat", [
+        preview_element(lease, exportable=False),
+        link("Modifier", f"{root}/modifier", "secondary"),
+        submission("envoi", [], f"leases/{lease.pk}/send", label="Envoyer pour signature", tone="primary"),
+    ], subtitle="Étape 2 sur 2 · Relecture")
+
+
+@screen("baux/<int:lease_id>/apercu")
+def preview_screen(request, lease_id):
+    lease = party_lease(request.user, lease_id)
+    return contract_page(request, "bail_apercu", "Contrat", [preview_element(lease)])
 
 
 @screen("baux/<int:lease_id>/signature")
 def signature_screen(request, lease_id):
     lease = party_lease(request.user, lease_id)
     root = f"baux/{lease.pk}"
-    elements = [progress(100), summary(lease), link("Lire le contrat complet", root, "secondary")]
-    if lease.status == Lease.Status.DRAFT:
-        elements.append(submission("envoi", [], f"leases/{lease.pk}/send",
-                                   label="Envoyer pour signature", cancel=True))
-    else:
-        check_signature(lease, party_role(lease, request.user))
-        elements.extend([
-            {"type": "signature_pad", "key": "signature", "label": "Votre signature", "required": True},
-            submission("signature", [], f"leases/{lease.pk}/sign", label="Valider ma signature", cancel=True),
-        ])
-    return page("bail_signature", "Signer le contrat", elements, subtitle="Étape 2 sur 2 · Signature")
+    role = party_role(lease, request.user)
+    check_signature(lease, role)
+    subtitle = "Signature du bailleur" if role == LeaseSignature.Role.LANDLORD else "Signature du locataire"
+    return contract_page(request, "bail_signature", "Signer le contrat", [
+        summary(lease),
+        link("Voir le contrat", f"{root}/apercu", "secondary"),
+        {"type": "signature_pad", "key": "signature", "label": "Votre signature", "required": True},
+        submission("signature", [], f"leases/{lease.pk}/sign", label="Valider ma signature", cancel=True),
+    ], subtitle=subtitle, layout="focused")
 
 
 @screen("baux/<int:lease_id>/pdf")
 def pdf_screen(request, lease_id):
     lease = party_lease(request.user, lease_id)
-    document = current_document(lease)
-    return page("bail_pdf", "Bail signé", [
-        {"type": "pdf_viewer", "url": f"/api/leases/{lease.pk}/pdf", "sha256": document.sha256},
-    ], tenant=request.user.pk != lease.landlord_id)
+    current_document(lease)
+    return contract_page(request, "bail_pdf", "Bail signé", [preview_element(lease)])

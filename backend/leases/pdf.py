@@ -29,7 +29,7 @@ def thumbnail(source, max_width, max_height):
     return Image(output, width=width * scale, height=height * scale, hAlign="LEFT")
 
 
-def lease_pdf(lease, signatures, generated_at):
+def lease_pdf(lease, signatures, generated_at, *, preview=False):
     output = BytesIO()
     document = SimpleDocTemplate(
         output, pagesize=A4, leftMargin=48, rightMargin=48, topMargin=36, bottomMargin=50,
@@ -60,20 +60,23 @@ def lease_pdf(lease, signatures, generated_at):
         canvas.drawString(48, 28, f"Contrat de bail · Version {lease.version} · Page {doc.page}")
 
     story = [paragraph(TITLE, "title"), paragraph(contract_subtitle(lease), "subtitle")]
+    if preview:
+        story.insert(0, paragraph("APERÇU — NON SIGNÉ", "timestamp"))
     story.extend(paragraph(value, style) for value, style in contract_blocks(lease))
 
     by_role = {signature.role: signature for signature in signatures}
     columns = []
     data = contract_data(lease)
     for role in (LeaseSignature.Role.LANDLORD, LeaseSignature.Role.TENANT):
-        signature = by_role[role]
-        columns.append([
+        column = [
             paragraph(role.label, "article"),
             paragraph(data[role]["name"]),
-            paragraph("Lu et approuvé"),
-            Spacer(1, 5),
-            thumbnail(signature.image, 148, 46),
-        ])
+        ]
+        if preview:
+            column.extend([paragraph("À signer"), Spacer(1, 51)])
+        else:
+            column.extend([paragraph("Lu et approuvé"), Spacer(1, 5), thumbnail(by_role[role].image, 148, 46)])
+        columns.append(column)
     table = Table([columns], colWidths=[(document.width - 12) / 2] * 2)
     table.setStyle(TableStyle([
         ("VALIGN", (0, 0), (-1, -1), "TOP"),

@@ -96,8 +96,8 @@ class LeaseFlowTests(TestCase):
                   for field in item.get("fields", [item])}
         self.assertEqual(fields["rent_amount"]["value"], self.item.rent_amount)
         self.assertEqual(fields["due_day"]["value"], self.item.due_day)
-        self.assertEqual(fields["terms_text"]["value"], "")
-        self.assertFalse(fields["terms_text"]["required"])
+        self.assertEqual(fields["clauses"]["value"], [])
+        self.assertEqual(fields["clauses"]["type"], "list")
         lease = self.create()
         root = f"/api/leases/{lease.pk}"
         updates = {**self.payload, "terms_text": "Clauses modifiées & inventaire."}
@@ -192,7 +192,7 @@ class LeaseFlowTests(TestCase):
         self.send(lease)
         detail = self.tenant_api.get(f"/api/ui/baux/{lease.pk}").json()["elements"]
         signature = self.tenant_api.get(f"/api/ui/baux/{lease.pk}/signature").json()["elements"]
-        self.assertEqual(signature[2]["action"]["target"], f"/api/ui/baux/{lease.pk}")
+        self.assertEqual(signature[1]["action"]["target"], f"/api/ui/baux/{lease.pk}/apercu")
         values = [element["value"] for element in detail if element["type"] == "text"]
         self.assertIn("1) Objet", values)
         self.assertIn(articles[-1][1], values)
@@ -261,6 +261,60 @@ class LeaseFlowTests(TestCase):
         self.assertIn(b"Surface : 65", content)
         self.assertNotIn(b"Surface : 99", content)
         self.assertIn(rb"Logement meubl\351", content)
+
+    def test_review_preview_and_numbered_clauses(self):
+        self.payload["clauses"] = ["  Pas de tapage nocturne ", "", " Interdiction de fumer "]
+        lease = self.create()
+        self.assertEqual(lease.terms_text, "Pas de tapage nocturne\nInterdiction de fumer")
+        root = f"/api/ui/baux/{lease.pk}"
+        api = f"/api/leases/{lease.pk}"
+        fields = self.owner_api.get(f"{root}/modifier").json()["elements"][-1]["fields"]
+        self.assertEqual(fields[-1]["value"], ["Pas de tapage nocturne", "Interdiction de fumer"])
+        response = self.owner_api.put(api, {**self.payload, "clauses": "invalide"}, format="json")
+        self.assertIn("clauses", response.json()["errors"])
+        self.assertEqual(self.owner_api.put(api, self.payload, format="json").json()["next"]["target"], f"{root}/relecture")
+        relecture = self.owner_api.get(f"{root}/relecture").json()
+        self.assertEqual((relecture["title"], relecture["subtitle"]), ("Relire le contrat", "Étape 2 sur 2 · Relecture"))
+        self.assertEqual(relecture["elements"][-1]["submit"]["label"], "Envoyer pour signature")
+        self.assertEqual(relecture["elements"][-1]["submit"]["endpoint"], f"{api}/send")
+        viewer = self.owner_api.get(f"{root}/apercu").json()["elements"][0]
+        self.assertEqual(viewer["filename"], f"contrat-bail-{lease.pk}.pdf")
+        self.assertTrue(viewer["exportable"])
+        self.assertEqual(viewer["url"], f"{api}/preview")
+        self.assertEqual(self.third_api.get(f"{api}/preview").status_code, 403)
+        self.assertEqual(self.tenant_api.get(f"{api}/preview").status_code, 403)
+
+        def read_pdf(client, route):
+            response = client.get(route)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response["Content-Type"], "application/pdf")
+            try:
+                return b"".join(response.streaming_content)
+            finally:
+                response.close()
+
+        with patch("leases.pdf.SimpleDocTemplate", new=partial(SimpleDocTemplate, pageCompression=0)):
+            draft = read_pdf(self.owner_api, f"{api}/preview")
+            self.send(lease)
+            self.assertEqual(lease.contract_snapshot["clauses"], ["Pas de tapage nocturne", "Interdiction de fumer"])
+            pending = read_pdf(self.tenant_api, f"{api}/preview")
+            self.assertFalse(LeaseDocument.objects.exists())
+            for content in (draft, pending):
+                self.assertIn(rb"APER\307U \227 NON SIGN\311", content)
+                self.assertIn(b"1 - Pas de tapage nocturne", content)
+                self.assertIn(b"2 - Interdiction de fumer", content)
+                self.assertEqual(content.count(rb"\300 signer"), 2)
+                self.assertNotIn(b"/Subtype /Image", content)
+        for client, role in ((self.owner_api, "bailleur"), (self.tenant_api, "locataire")):
+            signature = client.get(f"{root}/signature").json()
+            self.assertEqual(signature["subtitle"], f"Signature du {role}")
+            self.assertEqual(signature["layout"], "focused")
+            self.assertIsNone(signature["navigation"])
+            self.assertEqual(signature["elements"][1]["action"]["target"], f"{root}/apercu")
+        self.assertEqual(self.sign(self.owner_api, lease).status_code, 200)
+        self.assertEqual(self.sign(self.tenant_api, lease).status_code, 200)
+        self.assertEqual(read_pdf(self.tenant_api, f"{api}/preview"), read_pdf(self.owner_api, f"{api}/pdf"))
+        self.assertEqual(LeaseDocument.objects.count(), 1)
 
     def test_inventory_writes_are_blocked_from_submission_through_activation(self):
         lease = self.create()

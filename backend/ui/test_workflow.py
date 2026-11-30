@@ -90,37 +90,43 @@ class WorkflowTests(TestCase):
         self.lease.save(update_fields=["status"])
         property_url = f"/api/ui/biens/{self.item.pk}"
         owner_screens = [
-            ("/api/ui/biens", "Mes biens", True), ("/api/ui/biens/nouveau", "Ajouter un bien", False),
-            (property_url, self.item.name, False), (f"{property_url}/modifier", "Modifier le bien", False),
-            (f"{property_url}/elements/nouveau", "État des lieux", False),
-            (f"{property_url}/locataires/nouveau", "Ajouter un locataire", False),
-            (f"{property_url}/contrat/nouveau", "Créer le contrat", False), ("/api/ui/loyers", "Loyers", True),
-            (f"/api/ui/baux/{self.lease.pk}/signature", "Signer le contrat", False),
+            ("/api/ui/biens", "Mes biens", "biens"), ("/api/ui/biens/nouveau", "Ajouter un bien", "biens"),
+            (property_url, self.item.name, "biens"), (f"{property_url}/modifier", "Modifier le bien", "biens"),
+            (f"{property_url}/elements/nouveau", "État des lieux", "biens"),
+            (f"{property_url}/locataires/nouveau", "Ajouter un locataire", "biens"),
+            (f"{property_url}/contrat/nouveau", "Créer le contrat", "biens"), ("/api/ui/loyers", "Loyers", "loyers"),
+            (f"/api/ui/baux/{self.lease.pk}/relecture", "Relire le contrat", "biens"),
         ]
         for client, screens in [
             (self.owner_api, owner_screens),
-            (self.tenant_api, [("/api/ui/mon-loyer", "Mon loyer", True), ("/api/ui/mon-contrat", "Mon contrat", True)]),
-            (APIClient(), [("/api/ui/login", "Gestion locative", False),
-                           ("/api/ui/register", "Créer un compte", False),
-                           ("/api/ui/register/locataire", "Créer un compte", False)]),
+            (self.tenant_api, [("/api/ui/mon-loyer", "Mon loyer", "mon-loyer"),
+                               ("/api/ui/mon-contrat", "Mon contrat", "mon-contrat")]),
+            (APIClient(), [("/api/ui/login", "Gestion locative", None),
+                           ("/api/ui/register", "Créer un compte propriétaire", None)]),
         ]:
-            for path, title, root in screens:
+            for path, title, active in screens:
                 with self.subTest(path=path):
                     result = client.get(path)
                     self.assertEqual(result.status_code, 200)
                     page = result.json()
                     self.assertEqual(page["title"], title)
-                    self.assertEqual(page["navigation"] is not None, root)
+                    if active:
+                        self.assertEqual(page["navigation"]["active"], f"/api/ui/{active}")
+                    else:
+                        self.assertIsNone(page["navigation"])
+                        self.assertEqual(page["layout"], "focused")
+                        self.assertEqual(page["elements"][-1]["type"], "link")
                     self.assert_no_legacy_copy(page)
         for route in ("organisations", "organisations/nouvelle", "paiements", "baux", "baux/nouveau"):
             self.assertEqual(self.owner_api.get(f"/api/ui/{route}").status_code, 404)
-        self.assertIn("invitation_code", self.post(APIClient(), "auth/register/locataire", {
-            "phone": "0340000000", "full_name": "Locataire", "password": "Exemple123",
-        }).json()["errors"])
+        for route in ("register/locataire", "invitations/1"):
+            self.assertEqual(APIClient().get(f"/api/ui/{route}").status_code, 404)
+        self.assertEqual(self.post(APIClient(), "auth/register/locataire").status_code, 404)
+        self.assertEqual(self.post(self.owner_api, f"biens/{self.item.pk}/locataires").status_code, 404)
 
     def assert_no_legacy_copy(self, node):
         if isinstance(node, dict):
-            self.assertNotEqual(node.get("key"), "email")
+            self.assertNotIn(node.get("key"), {"email", "invitation_code", "code"})
             for key, value in node.items():
                 if key in {"title", "subtitle", "label", "hint", "placeholder", "value", "lines", "empty_text"}:
                     for text in value if isinstance(value, list) else [value]:
@@ -152,29 +158,31 @@ class WorkflowTests(TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("password", response.json()["errors"])
 
-    def test_invitation_is_displayed_and_consumed_for_matching_phone(self):
-        root = f"biens/{self.item.pk}/locataires"
-        response = self.post(self.owner_api, root, {"invited_phone": "0340000000", "invited_name": "Invité"})
-        self.assertEqual(response.status_code, 200)
-        membership = self.organization.organizationmembership_set.get(invited_phone="0340000000")
-        code = membership.invitation_code.rsplit(":", 1)[1]
-        invitation_path = response.json()["next"]["target"]
-        self.assertContains(self.owner_api.get(invitation_path), f"{code[:3]} {code[3:]}")
-        payload = {"password": "Exemple123", "full_name": "Invité", "invitation_code": code}
-        response = self.post(self.client, "auth/register", {**payload, "phone": "0340000001"})
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("invitation_code", response.json()["errors"])
-        self.assertFalse(Account.objects.filter(phone="0340000001").exists())
-        response = self.post(self.client, "auth/register/locataire", {**payload, "phone": "0340000000"})
-        self.assertEqual(response.status_code, 200)
-        membership.refresh_from_db()
-        self.assertTrue(membership.invitation_code.endswith(f":inscrit-{membership.pk}"))
-        self.assertIsNotNone(membership.joined_at)
-        self.assertEqual(membership.account.phone, "0340000000")
-        self.assertEqual(self.owner_api.get(invitation_path).status_code, 404)
-        self.assertEqual(self.post(client_for(membership.account), "organisations", {"name": "Interdite"}).status_code, 403)
-        membership.delete()
-        self.assertEqual(self.post(client_for(Account.objects.get(phone="0340000000")), "organisations", {"name": "Interdite"}).status_code, 403)
+    def test_owner_creates_multiple_tenants_who_can_log_in(self):
+        root = f"organisations/{self.organization.pk}/locataires?bien={self.item.pk}"
+        screen = self.owner_api.get(f"/api/ui/biens/{self.item.pk}/locataires/nouveau").json()
+        self.assertEqual(screen["subtitle"], "Vous lui donnerez son numéro et son mot de passe.")
+        self.assertEqual(screen["elements"][0]["submit"]["endpoint"], f"/api/{root}")
+        for phone, name in (("034 00 000 00", "Alain"), ("034 00 000 01", "Jeanne")):
+            payload = {"phone": phone, "password": "Exemple123", "full_name": name}
+            response = self.post(self.owner_api, root, payload)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["message"], f"Compte de {name} créé.")
+            self.assertEqual(response.json()["next"]["target"], f"/api/ui/biens/{self.item.pk}")
+            login = self.post(APIClient(), "auth/login", {"phone": phone, "password": payload["password"]})
+            self.assertEqual(login.status_code, 200)
+            self.assertIn("Authorization", login)
+            member = self.organization.organizationmembership_set.get(account__phone=phone.replace(" ", ""))
+            self.assertIsNotNone(member.joined_at)
+            self.assertIsNone(member.invitation_code)
+        self.assertEqual(self.post(self.owner_api, root, payload).json()["errors"], {
+            "phone": "Ce numéro est déjà utilisé.",
+        })
+        self.assertEqual(self.post(self.tenant_api, root, payload).status_code, 403)
+        detail = self.owner_api.get(f"/api/ui/biens/{self.item.pk}").json()
+        cards = next(element["items"] for element in detail["elements"] if element["type"] == "list")
+        self.assertEqual({card["title"] for card in cards}, {"Alain", "Jeanne", self.tenant.full_name})
+        self.assertEqual(next(card["badge"]["label"] for card in cards if "badge" in card), "Contrat en cours")
 
     def test_permissions_between_organizations_and_tenants(self):
         response = self.owner_api.get("/api/ui/biens")

@@ -10,7 +10,7 @@ from rest_framework.exceptions import NotAuthenticated
 from .registry import resolve_screen
 
 
-PUBLIC_SCREENS = {"login", "register", "register/locataire"}
+PUBLIC_SCREENS = {"login", "register"}
 
 
 class ScreenTokenAuthentication(TokenAuthentication):
@@ -24,12 +24,11 @@ class ScreenTokenAuthentication(TokenAuthentication):
 @authentication_classes([ScreenTokenAuthentication])
 @permission_classes([])
 def ui_screen(request, path):
-    if path not in PUBLIC_SCREENS and not request.user.is_authenticated:
-        raise NotAuthenticated("Un jeton d’authentification est requis.")
-
     match = resolve_screen(path)
     if match is None:
         return JsonResponse({"detail": "Écran introuvable."}, status=404)
+    if path not in PUBLIC_SCREENS and not request.user.is_authenticated:
+        raise NotAuthenticated("Un jeton d’authentification est requis.")
 
     response = JsonResponse(match.func(request, **match.kwargs))
     etag = f'"{sha256(response.content).hexdigest()}"'

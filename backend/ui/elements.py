@@ -65,3 +65,17 @@ def chips(fills, items):
 
 def row(*fields):
     return {"type": "row", "fields": list(fields)}
+
+
+def link(label, action):
+    return {"type": "link", "label": label, "action": action}
+
+
+def list_field(key, label, *, item_placeholder, add_label, suggestions, value):
+    return {"type": "list", "key": key, "label": label, "item_placeholder": item_placeholder,
+            "add_label": add_label, "suggestions": suggestions, "value": value}
+
+
+def pdf_viewer(url, filename, *, exportable, sha256=None):
+    return _with_optional({"type": "pdf_viewer", "url": url, "filename": filename, "exportable": exportable},
+                          sha256=sha256)

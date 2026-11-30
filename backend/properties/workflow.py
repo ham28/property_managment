@@ -4,9 +4,9 @@ from django.shortcuts import get_object_or_404
 from django.utils.timezone import localdate
 
 from leases.models import Lease
-from organizations.access import get_or_create_default_organization, owned_organization, owned_organizations, owned_property
-from organizations.invitations import property_memberships
-from organizations.models import OrganizationMembership
+from organizations.access import (
+    active_tenants, get_or_create_default_organization, owned_organization, owned_organizations, owned_property,
+)
 from payments.services import RentDueState, rent_due_state
 from ui.elements import card, field, list_, row, text
 from ui.format import montant
@@ -40,7 +40,7 @@ def properties_screen(request):
     return page("biens", "Mes biens", [
         list_([property_card(item) for item in properties], "Aucun bien pour le moment. Ajoutez votre premier bien."),
         link("+ Ajouter un bien", "biens/nouveau", pinned=True),
-    ], root=True)
+    ])
 
 
 def current_lease(item):
@@ -49,15 +49,9 @@ def current_lease(item):
             or leases.order_by("-created_at", "-pk").first())
 
 
-def property_tenants(item):
-    return item.organization.organizationmembership_set.filter(
-        property_memberships(item), role=OrganizationMembership.Role.TENANT, removed_at__isnull=True,
-    ).distinct()
-
-
 def property_card(item):
     lease = current_lease(item)
-    tenant = lease.tenant if lease else property_tenants(item).order_by("pk").first()
+    tenant = lease.tenant if lease else None
     rent = lease.rent_amount if lease else item.rent_amount
     badge = None
     if lease and lease.status == Lease.Status.ACTIVE:
@@ -89,10 +83,14 @@ def property_screen(request, property_id):
     ]
     root = f"biens/{item.pk}"
     lease = current_lease(item)
-    tenant = lease.tenant if lease else property_tenants(item).order_by("pk").first()
+    ongoing = set(item.lease_set.filter(status__in=[Lease.Status.PENDING_SIGNATURE, Lease.Status.ACTIVE])
+                  .values_list("tenant_id", flat=True))
+    tenants = active_tenants(item.organization_id).select_related("account").order_by("account__full_name", "pk")
     return page("bien", item.name, [
-        text("Locataire", "label"),
-        card(tenant.invited_name, lines=[tenant.invited_phone]) if tenant else
+        text("Locataires", "label"),
+        list_([card(tenant.account.full_name, lines=[tenant.account.phone],
+                    badge={"label": "Contrat en cours", "tone": "success"} if tenant.pk in ongoing else None)
+               for tenant in tenants], "Aucun locataire pour le moment."),
         link("Ajouter un locataire", f"{root}/locataires/nouveau", "secondary"),
         text("État des lieux", "label"), list_(inventory, "Aucun élément."),
         text("L’état des lieux est verrouillé.") if locked else link("Ajouter un élément", f"{root}/elements/nouveau"),

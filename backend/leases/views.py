@@ -1,18 +1,21 @@
 from hashlib import file_digest
+from io import BytesIO
 from ipaddress import ip_address
 
 from django.db import transaction
 from django.http import FileResponse, Http404, JsonResponse
 from django.shortcuts import get_object_or_404
+from django.utils.timezone import now
 from rest_framework.exceptions import PermissionDenied
 
 from organizations.access import owned_property
 from properties.inventory import lock_inventory
 from ui.workflow import endpoint, form_errors, invalid, success
 
-from .access import draft_lease, eligible_tenants, party_lease, party_role
+from .access import draft_lease, eligible_tenants, party_lease, party_leases, party_role
 from .forms import LeaseForm, SignatureForm
 from .models import Lease
+from .pdf import lease_pdf
 from .services import SignatureRejected, add_signature
 from .snapshot import capture_contract
 
@@ -32,7 +35,7 @@ def create(request, property_id):
     if not form.is_valid():
         return form_errors(form)
     lease = form.save()
-    return success("Brouillon créé.", f"baux/{lease.pk}/signature")
+    return success("Brouillon créé.", f"baux/{lease.pk}/relecture")
 
 
 @endpoint("PUT")
@@ -45,7 +48,7 @@ def update(request, lease_id):
         lock_inventory(lease.property_id)
         if not draft_rows(lease).update(**form.cleaned_data):
             raise locked()
-    return success("Brouillon modifié.", f"baux/{lease.pk}")
+    return success("Brouillon modifié.", f"baux/{lease.pk}/relecture")
 
 
 @endpoint("POST")
@@ -60,7 +63,7 @@ def send(request, lease_id):
         lease = draft_lease(request.user, lease_id)
         if not draft_rows(lease).update(status=Lease.Status.PENDING_SIGNATURE, contract_snapshot=capture_contract(lease)):
             raise locked()
-    return success("Bail envoyé pour signature.", next_action={"type": "refresh"})
+    return success("Bail envoyé pour signature.", f"baux/{lease.pk}/signature")
 
 
 def check_signature(lease, role):
@@ -102,12 +105,30 @@ def current_document(lease):
 
 @endpoint("GET")
 def pdf(request, lease_id):
-    document = current_document(party_lease(request.user, lease_id))
+    return signed_pdf(party_lease(request.user, lease_id))
+
+
+def signed_pdf(lease):
+    document = current_document(lease)
     try:
         response = FileResponse(document.pdf.open("rb"), content_type="application/pdf",
-                                filename=f"bail-{lease_id}-v{document.version}.pdf")
+                                filename=f"contrat-bail-{lease.pk}.pdf")
     except FileNotFoundError as error:
         raise Http404("PDF indisponible.") from error
+    response["Cache-Control"] = "private, no-store"
+    return response
+
+
+@endpoint("GET")
+def preview(request, lease_id):
+    lease = party_leases(request.user).select_related("property", "landlord", "tenant__account").filter(pk=lease_id).first()
+    if lease is None:
+        get_object_or_404(Lease.objects.only("pk"), pk=lease_id)
+        raise PermissionDenied("Vous n’avez pas accès à ce contrat.")
+    if lease.status not in {Lease.Status.DRAFT, Lease.Status.PENDING_SIGNATURE}:
+        return signed_pdf(lease)
+    content = lease_pdf(lease, (), now(), preview=True)
+    response = FileResponse(BytesIO(content), content_type="application/pdf", filename=f"contrat-bail-{lease.pk}.pdf")
     response["Cache-Control"] = "private, no-store"
     return response
 

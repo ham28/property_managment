@@ -1,3 +1,7 @@
+def clause_lines(text):
+    return [line for part in text.splitlines() if (line := part.strip())]
+
+
 def capture_contract(lease):
     home, member = lease.property, lease.tenant
     tenant = member.account
@@ -11,6 +15,7 @@ def capture_contract(lease):
         "start_date": lease.start_date.isoformat(), "end_date": lease.end_date.isoformat(),
         "rent_amount": lease.rent_amount, "deposit_amount": lease.deposit_amount,
         "due_day": lease.due_day, "terms_text": lease.terms_text,
+        "clauses": clause_lines(lease.terms_text),
         "inventory": list(home.propertyitem_set.order_by("created_at", "pk").values("label", "description")),
     }
 

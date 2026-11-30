@@ -2,7 +2,7 @@ from datetime import date
 
 from ui.format import date_fr, montant
 
-from .snapshot import contract_data
+from .snapshot import clause_lines, contract_data
 
 
 def build_articles(lease):
@@ -33,6 +33,7 @@ def build_articles(lease):
         ("Résiliation", "Par l’une des parties, avec un préavis écrit d’un mois."),
         ("Modification", "Aucune modification sans accord signé des deux parties."),
     ]
-    if data["terms_text"].strip():
-        articles.append(("Clauses particulières", data["terms_text"]))
+    clauses = data.get("clauses", clause_lines(data["terms_text"]))
+    if clauses:
+        articles.append(("Clauses particulières", "\n".join(f"{i} - {clause}" for i, clause in enumerate(clauses, 1))))
     return articles

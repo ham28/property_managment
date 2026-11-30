@@ -34,16 +34,17 @@ def photo(key, label, *, hint=None):
     return element
 
 
-def page(name, title, elements, *, tenant=False, root=False, subtitle=None, layout=None):
+def page(name, title, elements, *, tenant=False, active=None, subtitle=None, layout=None):
     tabs = (
         [("Mon loyer", "money", "mon-loyer"), ("Mon contrat", "file", "mon-contrat"), ("Compte", "user", "compte")]
         if tenant else
         [("Biens", "home", "biens"), ("Loyers", "money", "loyers"), ("Compte", "user", "compte")]
     )
-    return screen_response(name, title, elements, {"type": "tabs", "items": [
+    return screen_response(name, title, elements, {
+        "type": "tabs", "active": navigate(active or tabs[0][2])["target"], "items": [
         {"label": label, "icon": icon, "target": navigate(path)["target"]}
         for label, icon, path in tabs
-    ]} if root else None, subtitle=subtitle, layout=layout)
+    ]} if layout != "focused" else None, subtitle=subtitle, layout=layout)
 
 
 def invalid(errors):

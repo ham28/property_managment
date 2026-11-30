@@ -85,7 +85,7 @@ def rent_screen(request):
              else None)
         for due in reversed(dues) if due != current
     ], "Aucun loyer.")])
-    return page("mon_loyer", "Mon loyer", elements, tenant=True, root=True)
+    return page("mon_loyer", "Mon loyer", elements, tenant=True)
 
 
 def active_due(account, due_id):
@@ -104,7 +104,7 @@ def declaration_screen(request, due_id):
                   options=[{"value": method, "label": method} for method in METHODS]),
             field("reference", "Référence (facultatif)", placeholder="Ex. numéro de transaction"),
         ], f"loyers/{due.pk}/paiements", label="Envoyer au propriétaire", offline=True, cancel=True),
-    ], subtitle=f"{mois_annee(due.period)} · {montant(due.amount)} à payer")
+    ], tenant=True, subtitle=f"{mois_annee(due.period)} · {montant(due.amount)} à payer")
 
 
 def owned_payments(account):
@@ -147,7 +147,7 @@ def owner_rents(request):
         elements.extend([text(f"En retard · {len(late)}", "label"), list_(late, "")])
     if current:
         elements.extend([text("À jour", "label"), list_(current, "")])
-    return page("loyers", "Loyers", elements or [list_([], "Aucun loyer à suivre pour le moment.")], root=True)
+    return page("loyers", "Loyers", elements or [list_([], "Aucun loyer à suivre pour le moment.")], active="loyers")
 
 
 @screen("paiements/<int:payment_id>/refuser")
@@ -160,7 +160,7 @@ def review_screen(request, payment_id):
                   hint="Le locataire verra ce message."),
             chips("reason", ["Montant incorrect", "Paiement non reçu", "Preuve illisible"]),
         ], f"paiements/{payment.pk}/rejeter", label="Refuser le paiement", tone="danger", cancel=True),
-    ])
+    ], active="loyers")
 
 
 @screen("baux/<int:lease_id>/historique")
@@ -176,7 +176,7 @@ def history_screen(request, lease_id):
             datetime_fr(event.at), f"Période · {event.payment.rent_due.period}",
             f"Montant · {montant(event.payment.amount)}", *([event.note] if event.note else []),
         ]) for event in events], "Aucun événement."),
-    ], tenant=tenant)
+    ], tenant=tenant, active="mon-loyer" if tenant else "loyers")
 
 
 @endpoint("POST")

@@ -49,7 +49,7 @@ class ScreenTests(TestCase):
         self.assertEqual(response["WWW-Authenticate"], "Token")
 
     def test_public_screens_skip_token_authentication(self):
-        for path in ("login", "register", "register/locataire"):
+        for path in ("login", "register"):
             for headers in ({}, {"Authorization": "Token invalide"}):
                 with self.subTest(path=path, headers=headers):
                     response = self.client.get(f"/api/ui/{path}", headers=headers)

@@ -2,14 +2,14 @@ from organizations.access import get_or_create_default_organization, is_tenant
 from payments.workflow import rent_screen
 from properties.workflow import properties_screen
 
-from .elements import button, card, screen_response, text
+from .elements import button, card, text
 from .registry import screen
 from .workflow import page
 
 
 @screen("ping")
 def ping(request):
-    return screen_response("ping", "État du service", [text("Le service est disponible.")])
+    return page("ping", "État du service", [text("Le service est disponible.")], tenant=is_tenant(request.user))
 
 
 @screen("home")
@@ -26,4 +26,4 @@ def account_screen(request):
     return page("compte", "Compte", [
         card(account.full_name, lines=[account.phone]),
         button("Se déconnecter", {"type": "logout"}, "danger"),
-    ], tenant=tenant, root=True)
+    ], tenant=tenant, active="compte")
