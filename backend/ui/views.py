@@ -7,6 +7,8 @@ from rest_framework.authentication import TokenAuthentication
 from rest_framework.decorators import api_view, authentication_classes, permission_classes
 from rest_framework.exceptions import NotAuthenticated
 
+from payments.workflow import navigation_badge
+
 from .registry import resolve_screen
 
 
@@ -30,7 +32,11 @@ def ui_screen(request, path):
     if path not in PUBLIC_SCREENS and not request.user.is_authenticated:
         raise NotAuthenticated("Un jeton d’authentification est requis.")
 
-    response = JsonResponse(match.func(request, **match.kwargs))
+    payload = match.func(request, **match.kwargs)
+    for tab in (payload.get("navigation") or {}).get("items", []):
+        if badge := navigation_badge(request.user, tab["target"]):
+            tab["badge"] = badge
+    response = JsonResponse(payload)
     etag = f'"{sha256(response.content).hexdigest()}"'
     candidates = parse_etags(request.headers.get("If-None-Match", ""))
     if any(candidate == "*" or candidate.removeprefix("W/") == etag for candidate in candidates):

@@ -1,5 +1,5 @@
-def text(value, variant="body"):
-    return {"type": "text", "value": value, "variant": variant}
+def text(value, variant="body", *, tone=None):
+    return _with_optional({"type": "text", "value": value, "variant": variant}, tone=tone)
 
 
 def button(label, action, variant="primary", *, pinned=None):
@@ -10,10 +10,11 @@ def _with_optional(payload, **optional):
     return {**payload, **{key: value for key, value in optional.items() if value is not None}}
 
 
-def card(title, *, subtitle=None, lines=None, badge=None, image_url=None, action=None, amount=None, buttons=None):
+def card(title, *, subtitle=None, lines=None, badge=None, image_url=None, action=None, amount=None, buttons=None, tone=None):
     return _with_optional(
         {"type": "card", "title": title},
         subtitle=subtitle, lines=lines, badge=badge, image_url=image_url, action=action, amount=amount, buttons=buttons,
+        tone=tone,
     )
 
 
@@ -65,6 +66,15 @@ def chips(fills, items):
 
 def row(*fields):
     return {"type": "row", "fields": list(fields)}
+
+
+def alert(title, text, *, tone, action=None):
+    return _with_optional({"type": "alert", "title": title, "text": text, "tone": tone}, action=action)
+
+
+def checklist(key, label, options, value, total_label):
+    return {"type": "checklist", "key": key, "label": label, "options": options, "value": value,
+            "total_label": total_label, "required": True}
 
 
 def link(label, action):

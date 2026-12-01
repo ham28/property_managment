@@ -22,7 +22,7 @@ urlpatterns = [
     path("api/biens/<int:property_id>/elements", properties.create_item),
     path("api/biens/<int:property_id>/elements/<int:item_id>", properties.update_item),
     path("api/biens/<int:property_id>/elements/<int:item_id>/photo", properties.item_photo),
-    path("api/loyers/<int:due_id>/paiements", payments.declare),
+    path("api/loyers/declarer", payments.declare),
     path("api/paiements/<int:payment_id>/confirmer", payments.confirm_payment),
     path("api/paiements/<int:payment_id>/rejeter", payments.reject_payment),
     path("api/paiements/<int:payment_id>/justificatif", payments.proof_photo),

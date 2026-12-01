@@ -88,6 +88,14 @@ class RentalModelTests(TestCase):
                 lease=self.lease, period="2026-01", due_date=date(2026, 1, 10), amount=500,
             )
 
+    def test_lease_end_is_excluded(self):
+        self.lease.start_date = date(2026, 12, 1)
+        for end_date in (date(2027, 3, 1), date(2027, 2, 28)):
+            self.lease.end_date = end_date
+            generate_rent_dues(self.lease)
+            self.assertEqual(list(RentDue.objects.order_by("period").values_list("period", flat=True)),
+                             ["2026-12", "2027-01", "2027-02"])
+
     def test_rent_due_state_uses_confirmed_payments_only(self):
         generate_rent_dues(self.lease)
         due = RentDue.objects.get(lease=self.lease, period="2026-01")

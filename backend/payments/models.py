@@ -28,6 +28,7 @@ class PaymentStatus(models.TextChoices):
 
 
 class Payment(models.Model):
+    batch = models.UUIDField(null=True, blank=True, db_index=True)
     Status = PaymentStatus
 
     rent_due = models.ForeignKey(RentDue, models.PROTECT, related_name="payments", verbose_name="échéance")

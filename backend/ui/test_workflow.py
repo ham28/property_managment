@@ -15,6 +15,7 @@ from leases.snapshot import capture_contract
 from organizations.models import Organization, OrganizationMembership
 from payments.models import Payment, PaymentEvent, RentDue
 from properties.models import Property, PropertyItem
+from ui.format import mois_annee
 
 
 def photo():
@@ -196,7 +197,9 @@ class WorkflowTests(TestCase):
         self.assertEqual(self.owner_api.put(f"/api/biens/{self.other_item.pk}", {}, format="json").status_code, 404)
         self.assertEqual(self.tenant_api.get(f"/api/ui/biens/{self.item.pk}").status_code, 403)
         self.assertEqual(self.tenant_api.get(f"/api/ui/baux/{self.other_lease.pk}/historique").status_code, 404)
-        self.assertEqual(self.post(self.tenant_api, f"loyers/{self.other_due.pk}/paiements").status_code, 404)
+        self.assertIn("months", self.post(self.tenant_api, "loyers/declarer", {
+            "months": [self.other_due.pk], "method": "Espèces",
+        }).json()["errors"])
         self.assertEqual(self.post(self.tenant_api, "paiements/1/confirmer").status_code, 403)
 
     def test_property_forms_and_error_contract(self):
@@ -229,8 +232,7 @@ class WorkflowTests(TestCase):
         self.assertEqual([item["target"] for item in tenant_home["navigation"]["items"]],
                          ["/api/ui/mon-loyer", "/api/ui/mon-contrat", "/api/ui/compte"])
         self.assertEqual(tenant_home["elements"][0]["amount"], "500 Ar")
-        self.assertIn("À payer", [item["badge"]["label"] for item in tenant_home["elements"][-1]["items"]]
-                      + [tenant_home["elements"][0]["badge"]["label"]])
+        self.assertEqual(tenant_home["elements"][-1]["badge"]["label"], "À venir")
 
     def test_item_with_optional_image_and_private_download(self):
         self.lease.status = Lease.Status.DRAFT
@@ -254,12 +256,14 @@ class WorkflowTests(TestCase):
         self.assertContains(self.owner_api.get("/api/ui/loyers"), "3 jours de retard")
         declaration = self.tenant_api.get(pay["action"]["target"]).json()
         self.assertTrue(next(item["submit"]["offline_queue"] for item in declaration["elements"] if item["type"] == "form"))
-        path = f"loyers/{self.due.pk}/paiements"
-        response = self.post(self.tenant_api, path, {"amount": 0})
+        path = "loyers/declarer"
+        response = self.post(self.tenant_api, path, {"months": []})
         self.assertEqual(response.status_code, 400)
-        self.assertEqual(set(response.json()["errors"]), {"amount", "method"})
-        self.assertEqual(self.post(self.tenant_api, path, {"amount": "1 000", "method": "Espèces"}).status_code, 200)
+        self.assertEqual(set(response.json()["errors"]), {"months"})
+        self.assertEqual(self.post(self.tenant_api, path, {"months": [self.due.pk], "method": "Espèces"}).status_code, 200)
         payment = Payment.objects.get()
+        self.assertEqual(payment.amount, self.due.amount)
+        self.assertIsNotNone(payment.batch)
         self.assertFalse(payment.proof)
         confirmation = f"paiements/{payment.pk}/confirmer"
         self.assertContains(self.owner_api.get("/api/ui/loyers"), payment.declared_by.full_name)
@@ -269,14 +273,14 @@ class WorkflowTests(TestCase):
         self.assertEqual(self.post(self.owner_api, confirmation).status_code, 400)
         self.assertEqual(list(PaymentEvent.objects.order_by("pk").values_list("action", "actor_id")),
                          [(PaymentEvent.Action.DECLARED, self.tenant.pk), (PaymentEvent.Action.CONFIRMED, self.owner.pk)])
-        entry = self.tenant_api.get("/api/ui/mon-loyer").json()["elements"][0]
+        entry = self.tenant_api.get("/api/ui/mon-loyer").json()["elements"][-1]["items"][0]
         self.assertEqual(entry["badge"]["label"], "Payé")
         history = self.tenant_api.get(f"/api/ui/baux/{self.lease.pk}/historique").json()["elements"][0]["items"]
         self.assertEqual([item["title"] for item in history], ["Confirmé", "Déclaré"])
 
     def test_multipart_payment_and_rejection(self):
-        response = self.tenant_api.post(f"/api/loyers/{self.due.pk}/paiements",
-            {"amount": 500, "method": "Virement", "proof": photo()}, format="multipart")
+        response = self.tenant_api.post("/api/loyers/declarer",
+            {"months": f"[{self.due.pk}]", "method": "Virement", "proof": photo()}, format="multipart")
         self.assertEqual(response.status_code, 200)
         payment = Payment.objects.get()
         url = f"/api/paiements/{payment.pk}/justificatif"
@@ -291,3 +295,68 @@ class WorkflowTests(TestCase):
         self.assertEqual(event.note, "Référence illisible")
         payment.refresh_from_db()
         self.assertEqual(payment.status, Payment.Status.REJECTED)
+
+    def test_three_months_share_proof_and_decisions(self):
+        first = self.due
+        others = [RentDue.objects.create(lease=self.lease, period=day.strftime("%Y-%m"), due_date=day, amount=750)
+                  for day in (first.due_date + timedelta(days=40), first.due_date + timedelta(days=80))]
+        ids = [first.pk, *(due.pk for due in others)]
+        declaration = self.tenant_api.get(f"/api/ui/loyers/{others[0].pk}/declarer").json()
+        field = declaration["elements"][-1]["fields"][0]
+        self.assertEqual([option["value"] for option in field["options"]], ids)
+        self.assertEqual(field["value"], [others[0].pk])
+        response = self.tenant_api.post("/api/loyers/declarer",
+            {"months": str(ids), "method": "Virement", "proof": photo()}, format="multipart")
+        self.assertEqual(response.status_code, 200)
+        payments = list(Payment.objects.order_by("pk"))
+        self.assertEqual(len(payments), 3)
+        self.assertEqual(len({payment.batch for payment in payments}), 1)
+        self.assertEqual(len({payment.proof.name for payment in payments}), 1)
+        self.assertEqual(len(payments[0].proof.storage.listdir("paiements")[1]), 1)
+        self.assertEqual(PaymentEvent.objects.count(), 3)
+        self.assertIn("months", self.post(self.tenant_api, "loyers/declarer",
+            {"months": ids, "method": "Virement"}).json()["errors"])
+        owner_page = self.owner_api.get("/api/ui/loyers").json()
+        self.assertEqual(owner_page["elements"][0]["value"], "À valider · 1")
+        self.assertIn("2 000 Ar", owner_page["elements"][1]["children"][0]["lines"][0])
+        self.assertEqual(owner_page["navigation"]["items"][1]["badge"], {"label": "1", "tone": "warning"})
+        self.assertEqual(self.post(self.owner_api, f"paiements/{payments[1].pk}/rejeter",
+                                  {"reason": "Preuve illisible"}).status_code, 200)
+        self.assertEqual(Payment.objects.filter(status=Payment.Status.REJECTED).count(), 3)
+        self.assertEqual(PaymentEvent.objects.filter(action=PaymentEvent.Action.REJECTED).count(), 3)
+        tenant_page = self.tenant_api.get("/api/ui/mon-loyer").json()
+        self.assertEqual(tenant_page["navigation"]["items"][0]["badge"], {"label": "", "tone": "error"})
+        self.assertEqual([node["text"] for node in tenant_page["elements"] if node["type"] == "alert"],
+                         ["Motif : Preuve illisible"] * 3)
+        self.assertEqual(tenant_page["elements"][0]["action"]["label"], "Déclarer à nouveau")
+        self.assertEqual(self.post(self.tenant_api, "loyers/declarer", {"months": ids, "method": "Virement"}).status_code, 200)
+        tenant_page = self.tenant_api.get("/api/ui/mon-loyer").json()
+        self.assertNotIn("badge", tenant_page["navigation"]["items"][0])
+        self.assertFalse(any(node["type"] == "alert" for node in tenant_page["elements"]))
+        pending = list(Payment.objects.filter(status=Payment.Status.DECLARED).order_by("pk"))
+        Payment.objects.filter(pk=pending[0].pk).update(status=Payment.Status.REJECTED)
+        self.assertEqual(self.post(self.owner_api, f"paiements/{pending[1].pk}/confirmer").status_code, 400)
+        self.assertEqual(Payment.objects.filter(status=Payment.Status.DECLARED).count(), 2)
+        Payment.objects.filter(pk=pending[0].pk).update(status=Payment.Status.DECLARED)
+        self.assertEqual(self.post(self.owner_api, f"paiements/{pending[1].pk}/confirmer").status_code, 200)
+        self.assertEqual(PaymentEvent.objects.filter(action=PaymentEvent.Action.CONFIRMED).count(), 3)
+
+    def test_tenant_orders_upcoming_and_paid_months_separately(self):
+        def create_due(offset):
+            day = self.due.due_date + timedelta(days=offset)
+            return RentDue.objects.create(lease=self.lease, period=day.strftime("%Y-%m"), due_date=day, amount=500)
+
+        late_paid, old_paid = create_due(-40), create_due(-80)
+        future_far, future_near = create_due(80), create_due(40)
+        future_paid = create_due(120)
+        for due in (late_paid, old_paid, future_paid):
+            Payment.objects.create(rent_due=due, amount=due.amount, method="Espèces", declared_by=self.tenant,
+                                   status=Payment.Status.CONFIRMED)
+        elements = self.tenant_api.get("/api/ui/mon-loyer").json()["elements"]
+        self.assertEqual(elements[0]["title"], mois_annee(self.due.period))
+        self.assertEqual(elements[2]["value"], "Prochains loyers")
+        self.assertEqual([node["title"] for node in elements[3:5]],
+                         [f"{mois_annee(due.period)} · 500 Ar" for due in (future_near, future_far)])
+        self.assertEqual(elements[5]["value"], "Historique")
+        self.assertEqual([node["title"] for node in elements[6]["items"]],
+                         [f"{mois_annee(due.period)} · 500 Ar" for due in (late_paid, old_paid)])

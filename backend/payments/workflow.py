@@ -1,15 +1,17 @@
+import json
+from uuid import uuid4
+
 from django import forms
 from django.db import transaction
-from django.db.models import F
+from django.db.models import Exists, F, OuterRef, Subquery
 from django.shortcuts import get_object_or_404
 from django.utils.timezone import localdate, now
 from rest_framework.exceptions import PermissionDenied
 
 from leases.models import Lease
 from organizations.access import get_or_create_default_organization, is_tenant, owned_leases, tenant_leases
-from ui.elements import card, chips, container, field, list_, text
+from ui.elements import alert, card, checklist, chips, container, field, list_, text
 from ui.format import date_fr, datetime_fr, mois_annee, mois_fr, montant
-from ui.inputs import MoneyField
 from ui.registry import screen
 from ui.workflow import endpoint, form_errors, image_file, invalid, link, navigate, page, photo, submission, success
 
@@ -18,11 +20,9 @@ from .services import RentDueState, rent_due_state
 
 
 class DeclarationForm(forms.ModelForm):
-    amount = MoneyField(min_value=1)
-
     class Meta:
         model = Payment
-        fields = ("amount", "method", "reference", "proof")
+        fields = ("method", "reference", "proof")
 
 
 class RejectionForm(forms.Form):
@@ -36,19 +36,24 @@ def rent_dues(leases):
 METHODS = ("Espèces", "Mvola", "Orange Money", "Airtel Money", "Virement")
 
 
-def payment_pending(due):
-    return due.payments.filter(status=Payment.Status.DECLARED).exists()
+def tenant_dues(account, *, active=False):
+    leases = tenant_leases(account)
+    if active:
+        leases = leases.filter(status=Lease.Status.ACTIVE)
+    payments = Payment.objects.filter(rent_due=OuterRef("pk"))
+    return rent_dues(leases).annotate(
+        paid=Exists(payments.filter(status=Payment.Status.CONFIRMED)),
+        pending=Exists(payments.filter(status=Payment.Status.DECLARED)),
+        latest_status=Subquery(payments.order_by("-declared_at", "-pk").values("status")[:1]),
+        latest_reason=Subquery(payments.order_by("-declared_at", "-pk").values("reject_reason")[:1]),
+    )
 
 
-def rejection_reason(due):
-    return due.payments.filter(status=Payment.Status.REJECTED).order_by(
-        "-decided_at", "-pk",
-    ).values_list("reject_reason", flat=True).first()
+def rejected(due):
+    return not due.paid and not due.pending and due.latest_status == Payment.Status.REJECTED
 
 
-def due_badge(state, pending=False):
-    if pending and state != RentDueState.PAID:
-        return {"label": "En attente de confirmation", "tone": "warning"}
+def due_badge(state):
     label, tone = {
         RentDueState.PAID: ("Payé", "success"), RentDueState.LATE: ("En retard", "error"),
         RentDueState.PENDING: ("À payer", "warning"),
@@ -56,55 +61,66 @@ def due_badge(state, pending=False):
     return {"label": label, "tone": tone}
 
 
+def tenant_badge(due, today, *, current=False):
+    if due.pending:
+        return {"label": "En attente de confirmation", "tone": "warning"}
+    if rejected(due):
+        return {"label": "Refusé", "tone": "error"}
+    if due.due_date < today:
+        return due_badge(RentDueState.LATE)
+    return due_badge(RentDueState.PENDING) if current else {"label": "À venir", "tone": "neutral"}
+
+
 @screen("mon-loyer")
 def rent_screen(request):
     if not is_tenant(request.user):
         raise PermissionDenied("Cet écran est réservé aux locataires.")
+    dues = list(tenant_dues(request.user).select_related("lease"))
+    unpaid = [due for due in dues if not due.paid]
+    payable = [due for due in unpaid if not due.pending and due.lease.status == Lease.Status.ACTIVE]
+    elements = [
+        alert(f"Paiement refusé · {mois_annee(due.period)}", f"Motif : {due.latest_reason}", tone="error",
+              action={**navigate(f"loyers/{due.pk}/declarer"), "label": "Déclarer à nouveau"})
+        for due in payable if rejected(due)
+    ]
     today = localdate()
-    dues = list(rent_dues(tenant_leases(request.user)).select_related("lease"))
-    states = {due.pk: rent_due_state(due, today)[0] for due in dues}
-    active = [due for due in dues if due.lease.status == Lease.Status.ACTIVE]
-    current = (next((due for due in active if due.period == f"{today:%Y-%m}"), None)
-               or next((due for due in active if states[due.pk] != RentDueState.PAID), None)
-               or (active[-1] if active else None))
-    elements = []
-    if current:
-        state, pending = states[current.pk], payment_pending(current)
-        reason = rejection_reason(current)
+    if unpaid:
+        current, *upcoming = unpaid
         elements.append(card(mois_annee(current.period), amount=montant(current.amount),
-            lines=[f"À payer avant le {current.due_date.day} {mois_fr(current.due_date.month)}",
-                   *([f"Paiement refusé : {reason}"] if reason and not pending and state != RentDueState.PAID else [])],
-            badge=due_badge(state, pending)))
-        if state != RentDueState.PAID and not pending:
-            elements.append(link("J'ai payé", f"loyers/{current.pk}/declarer"))
-    elements.extend([text("Historique", "label"), list_([
-        card(f"{mois_annee(due.period)} · {montant(due.amount)}", badge=due_badge(states[due.pk], payment_pending(due)),
-             lines=[rejection] if (rejection := rejection_reason(due)) else None,
-             buttons=[link("J'ai payé", f"loyers/{due.pk}/declarer", "secondary")]
-             if due.lease.status == Lease.Status.ACTIVE and states[due.pk] != RentDueState.PAID and not payment_pending(due)
-             else None)
-        for due in reversed(dues) if due != current
-    ], "Aucun loyer.")])
+            lines=[f"À payer avant le {current.due_date.day} {mois_fr(current.due_date.month)}"],
+            badge=tenant_badge(current, today, current=True), tone="error" if rejected(current) else None))
+        if payable:
+            elements.append(link("J'ai payé", f"loyers/{payable[0].pk}/declarer"))
+        if upcoming:
+            elements.append(text("Prochains loyers", "label"))
+            for due in upcoming:
+                elements.append(card(f"{mois_annee(due.period)} · {montant(due.amount)}",
+                                     badge=tenant_badge(due, today), tone="error" if rejected(due) else None))
+                if rejected(due):
+                    elements.append(text(f"Motif : {due.latest_reason}", tone="error"))
+    history = [card(f"{mois_annee(due.period)} · {montant(due.amount)}", badge=due_badge(RentDueState.PAID))
+               for due in reversed(dues) if due.paid and due.due_date <= today]
+    if history:
+        elements.extend([text("Historique", "label"), list_(history, "")])
     return page("mon_loyer", "Mon loyer", elements, tenant=True)
-
-
-def active_due(account, due_id):
-    return get_object_or_404(rent_dues(tenant_leases(account).filter(status=Lease.Status.ACTIVE)), pk=due_id)
 
 
 @screen("loyers/<int:due_id>/declarer")
 def declaration_screen(request, due_id):
-    due = active_due(request.user, due_id)
+    payable = tenant_dues(request.user, active=True).filter(paid=False, pending=False)
+    due = get_object_or_404(payable, pk=due_id)
+    options = [{"value": item.pk, "label": f"{mois_annee(item.period)} · {montant(item.amount)}", "amount": item.amount}
+               for item in payable]
     return page("declaration_paiement", "J'ai payé", [
         photo("proof", "Preuve (facultatif)"),
         text("Le propriétaire devra confirmer votre paiement."),
         submission("declaration", [
-            field("amount", "Montant payé (Ar)", "money", True, value=due.amount),
+            checklist("months", "Mois à payer", options, [due.pk], "Total à payer"),
             field("method", "Comment avez-vous payé ?", "select", True,
                   options=[{"value": method, "label": method} for method in METHODS]),
             field("reference", "Référence (facultatif)", placeholder="Ex. numéro de transaction"),
-        ], f"loyers/{due.pk}/paiements", label="Envoyer au propriétaire", offline=True, cancel=True),
-    ], tenant=True, subtitle=f"{mois_annee(due.period)} · {montant(due.amount)} à payer")
+        ], "loyers/declarer", label="Envoyer au propriétaire", offline=True, cancel=True),
+    ], tenant=True, subtitle="Choisissez les mois que vous payez")
 
 
 def owned_payments(account):
@@ -113,27 +129,53 @@ def owned_payments(account):
     )
 
 
-def payment_card(payment, *, review=False):
-    description = f"{montant(payment.amount)} · "
-    if review:
-        description += f"{payment.method} · "
-    description += f"déclaré le {date_fr(localdate(payment.declared_at))[:5]}"
-    return card(f"{payment.declared_by.full_name} · {mois_annee(payment.rent_due.period)}",
-        lines=[description, *([f"Référence : {payment.reference}"] if review and payment.reference else [])],
+def batch_rows(payment):
+    return Payment.objects.filter(batch=payment.batch) if payment.batch else Payment.objects.filter(pk=payment.pk)
+
+
+def payment_card(payments, *, review=False):
+    payments = sorted(payments, key=lambda row: (row.rent_due.due_date, row.pk))
+    payment = payments[0]
+    months = [mois_annee(row.rent_due.period) for row in payments]
+    period = months[0] if len(months) == 1 else f"{months[0]} → {months[-1]}"
+    total = montant(sum(row.amount for row in payments))
+    lines = [f"{total} · {payment.method} · déclaré le {date_fr(localdate(payment.declared_at))[:5]}"]
+    if len(months) > 1:
+        lines.append(f"{len(months)} mois : {', '.join(months)}")
+    if review and payment.reference:
+        lines.append(f"Référence : {payment.reference}")
+    return card(f"{payment.declared_by.full_name} · {period}", lines=lines,
         image_url=f"/api/paiements/{payment.pk}/justificatif" if review and payment.proof else None,
         buttons=None if review else [link("Refuser", f"paiements/{payment.pk}/refuser", "secondary")])
+
+
+def navigation_badge(account, target):
+    if target == "/api/ui/mon-loyer":
+        if tenant_dues(account, active=True).filter(pending=False, paid=False, latest_status=Payment.Status.REJECTED).exists():
+            return {"label": "", "tone": "error"}
+    elif target == "/api/ui/loyers":
+        pending = owned_payments(account).filter(status=Payment.Status.DECLARED)
+        count = pending.filter(batch__isnull=True).count() + pending.exclude(batch=None).values("batch").distinct().count()
+        if count:
+            return {"label": str(count), "tone": "warning"}
+    return None
 
 
 @screen("loyers")
 def owner_rents(request):
     get_or_create_default_organization(request.user)
     pending = list(owned_payments(request.user).filter(status=Payment.Status.DECLARED).order_by("declared_at", "pk"))
+    batches = {}
+    for payment in pending:
+        batches.setdefault(payment.batch or payment.pk, []).append(payment)
     elements = []
-    if pending:
-        elements.append(text(f"À valider · {len(pending)}", "label"))
-        elements.extend(container([payment_card(payment), submission(
-            f"confirmation-{payment.pk}", [], f"paiements/{payment.pk}/confirmer", label="Confirmer",
-        )]) for payment in pending)
+    if batches:
+        elements.append(text(f"À valider · {len(batches)}", "label"))
+        for payments in batches.values():
+            pk = payments[0].pk
+            elements.append(container([payment_card(payments), submission(
+                f"confirmation-{pk}", [], f"paiements/{pk}/confirmer", label="Confirmer",
+            )]))
     late, current = [], []
     today = localdate()
     for due in rent_dues(owned_leases(request.user).filter(status=Lease.Status.ACTIVE)).select_related("lease__tenant"):
@@ -154,7 +196,7 @@ def owner_rents(request):
 def review_screen(request, payment_id):
     payment = get_object_or_404(owned_payments(request.user), pk=payment_id, status=Payment.Status.DECLARED)
     return page("refus_paiement", "Refuser le paiement", [
-        payment_card(payment, review=True),
+        payment_card(list(owned_payments(request.user).filter(pk__in=batch_rows(payment))), review=True),
         submission("rejet", [
             field("reason", "Motif", "textarea", True, placeholder="Expliquez pourquoi…",
                   hint="Le locataire verra ce message."),
@@ -179,29 +221,70 @@ def history_screen(request, lease_id):
     ], tenant=tenant, active="mon-loyer" if tenant else "loyers")
 
 
+def selected_months(request):
+    raw = request.data.get("months")
+    if isinstance(raw, str) and hasattr(request.data, "getlist"):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return None
+    if not isinstance(raw, list) or not raw or any(type(pk) is not int or not 0 < pk < 2**63 for pk in raw):
+        return None
+    return set(raw)
+
+
 @endpoint("POST")
-def declare(request, due_id):
-    due = active_due(request.user, due_id)
-    bound = DeclarationForm(request.data, request.FILES, instance=Payment(rent_due=due, declared_by=request.user))
+def declare(request):
+    months = selected_months(request)
+    if not months:
+        return invalid({"months": "Sélectionnez au moins un mois valide."})
+    bound = DeclarationForm(request.data, request.FILES)
     if not bound.is_valid():
         return form_errors(bound)
-    with transaction.atomic():
-        RentDue.objects.filter(pk=due.pk).update(amount=F("amount"))
-        if payment_pending(due) or rent_due_state(due, localdate())[0] == RentDueState.PAID:
-            return invalid({"amount": "Ce loyer est payé ou fait déjà l’objet d’une déclaration."})
-        payment = bound.save()
-        PaymentEvent.objects.create(payment=payment, actor=request.user, action=PaymentEvent.Action.DECLARED)
+    draft = bound.save(commit=False)
+    saved_proof = False
+    try:
+        with transaction.atomic():
+            dues = tenant_dues(request.user, active=True).filter(pk__in=months)
+            dues.update(amount=F("amount"))
+            selected = list(dues.filter(paid=False, pending=False).select_related("lease__property__organization"))
+            if len(selected) != len(months):
+                return invalid({"months": "Un ou plusieurs mois ne sont pas disponibles."})
+            if len({due.lease.property.organization.owner_id for due in selected}) != 1:
+                return invalid({"months": "Sélectionnez les mois d’un seul propriétaire par déclaration."})
+            if draft.proof:
+                draft.proof.save(draft.proof.name, draft.proof.file, save=False)
+                saved_proof = True
+            batch = uuid4()
+            payments = Payment.objects.bulk_create([
+                Payment(rent_due=due, declared_by=request.user, batch=batch, amount=due.amount,
+                        method=draft.method, reference=draft.reference, proof=draft.proof.name)
+                for due in selected
+            ])
+            PaymentEvent.objects.bulk_create([
+                PaymentEvent(payment=payment, actor=request.user, action=PaymentEvent.Action.DECLARED)
+                for payment in payments
+            ])
+    except Exception:
+        if saved_proof:
+            draft.proof.delete(save=False)
+        raise
     return success("Paiement déclaré.", "mon-loyer")
 
 
 def decide(account, payment, status, reason=""):
+    rows = batch_rows(payment)
+    ids = list(rows.values_list("pk", flat=True))
+    owned_ids = owned_payments(account).filter(pk__in=ids).values("pk")
+    allowed = Payment.objects.filter(pk__in=owned_ids, status=Payment.Status.DECLARED)
     with transaction.atomic():
-        updated = Payment.objects.filter(pk=payment.pk, status=Payment.Status.DECLARED).update(
-            status=status, decided_by=account, decided_at=now(), reject_reason=reason,
-        )
-        if not updated:
+        updated = allowed.update(status=status, decided_by=account, decided_at=now(), reject_reason=reason)
+        if updated != len(ids):
+            transaction.set_rollback(True)
             return invalid({"__all__": "Ce paiement a déjà été traité."})
-        PaymentEvent.objects.create(payment=payment, actor=account, action=status, note=reason)
+        PaymentEvent.objects.bulk_create([
+            PaymentEvent(payment_id=pk, actor=account, action=status, note=reason) for pk in ids
+        ])
     if status == Payment.Status.CONFIRMED:
         return success("Paiement confirmé.", next_action={"type": "refresh"})
     return success("Paiement refusé.", "loyers")
