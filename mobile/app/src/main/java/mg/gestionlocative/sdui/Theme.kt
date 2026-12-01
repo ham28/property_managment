@@ -67,8 +67,13 @@ internal fun ActionButton(
     modifier: Modifier = Modifier.fillMaxWidth(), click: () -> Unit
 ) {
     val size = modifier.heightIn(min = ButtonHeight)
-    if (variant == "secondary") {
-        OutlinedButton(click, size, enabled, shape = FieldShape, border = BorderStroke(1.dp, FieldBorder)) {
+    if (variant == "secondary" || variant == "danger_outline") {
+        val danger = variant == "danger_outline"
+        val error = MaterialTheme.colorScheme.error
+        val colors = if (danger) ButtonDefaults.outlinedButtonColors(contentColor = error)
+        else ButtonDefaults.outlinedButtonColors()
+        OutlinedButton(click, size, enabled, shape = FieldShape,
+            border = BorderStroke(1.dp, if (danger) error else FieldBorder), colors = colors) {
             Text(label)
         }
     } else {

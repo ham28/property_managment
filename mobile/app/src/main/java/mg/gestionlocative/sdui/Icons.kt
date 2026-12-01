@@ -22,6 +22,7 @@ private val icons = mapOf(
     "camera" to vector("Photo", "M3 7H7L9 4H15L17 7H21V20H3ZM15 13A3 3 0 1 1 9 13A3 3 0 1 1 15 13"),
     "plus" to vector("Ajouter", "M12 5V19M5 12H19"),
     "check" to vector("Valider", "M5 12L10 17L19 7"),
+    "chevron" to vector("Chevron", "M9 6L15 12L9 18"),
     "warning" to vector("Attention", "M12 3L22 20H2ZM12 9V13M12 16V16.2"),
     "eye" to vector("Afficher", "M2 12Q12 -1 22 12Q12 25 2 12ZM15 12A3 3 0 1 1 9 12A3 3 0 1 1 15 12"),
     "eye-off" to vector("Masquer", "M3 3L21 21M2 12Q5 8 8 7M11 6Q17 5 22 12Q20 15 17 17M14 18Q8 20 2 12")

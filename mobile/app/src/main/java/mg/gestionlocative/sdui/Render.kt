@@ -35,7 +35,6 @@ internal class RenderContext(
 private fun JsonObject.children() = when (type()) {
     "container" -> array("children").elements()
     "list" -> objects("items").filter { it.type() == "card" }
-    "card" -> objects("buttons").filter { it.type() == "button" }
     else -> emptyList()
 }
 
@@ -71,9 +70,9 @@ private fun RenderChildren(elements: List<JsonObject>, context: RenderContext, f
 }
 
 @Composable
-internal fun RenderButton(node: JsonObject, act: (Action?) -> Unit) {
+internal fun RenderButton(node: JsonObject, act: (Action?) -> Unit, modifier: Modifier = Modifier.fillMaxWidth()) {
     val action = node.obj("action")?.action() ?: return
-    ActionButton(node.string("label").orEmpty(), node.string("variant")) { act(action) }
+    ActionButton(node.string("label").orEmpty(), node.string("variant"), modifier = modifier) { act(action) }
 }
 
 @Composable
@@ -146,7 +145,10 @@ private fun RenderElement(node: JsonObject, context: RenderContext, files: Scree
             ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     node.string("image_url")?.let { RemoteImage(context, it, null) }
-                    Text(node.string("title").orEmpty(), style = type.titleMedium)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(node.string("title").orEmpty(), Modifier.weight(1f), style = type.titleMedium)
+                        if (action != null) icon("chevron")?.let { Icon(it, null, tint = detailColor) }
+                    }
                     node.string("subtitle")?.let { Text(it, style = type.bodyMedium, color = detailColor) }
                     node.string("amount")?.let { Text(it, style = AmountStyle) }
                     node.labels("lines").forEach { Text(it, style = type.bodyMedium, color = detailColor) }
@@ -157,7 +159,12 @@ private fun RenderElement(node: JsonObject, context: RenderContext, files: Scree
                                 style = type.labelMedium)
                         }
                     }
-                    RenderChildren(node.children(), context, files)
+                    val buttons = node.cardButtons()
+                    if (buttons.isNotEmpty()) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            buttons.forEach { RenderButton(it, context.act, Modifier.weight(1f)) }
+                        }
+                    }
                 }
             }
         }

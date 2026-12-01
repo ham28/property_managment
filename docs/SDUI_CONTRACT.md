@@ -64,3 +64,7 @@ Réponse de soumission : "message" affiché en bandeau bref.
 Éléments : alert {tone: error|warning|success|neutral, title, text, action?} = bandeau coloré bien visible avec icône (rouge pour error) ; card.tone (mêmes valeurs) = bordure et fond teintés ; text.tone = error|success colore un texte.
 Champ checklist : {"type":"checklist","key","label","options":[{"value","label","amount"}],"value":[valeurs cochées],"total_label":"Total à payer"} = cases à cocher ; avec total_label, affiche en direct la somme des amount cochés (format « 1 300 000 Ar ») ; envoyé comme tableau JSON des value cochées ; au moins une case si required.
 Navigation : items[].badge = {"label":"2","tone":"error"} = pastille sur l'onglet (label vide = simple point).
+
+## Ajouts v1.4
+
+Les boutons `card.buttons` occupent une seule rangée à largeurs égales dans la carte. Une carte avec `action` affiche un chevron. `button.variant: danger_outline` utilise un contour et un libellé de couleur danger. L'action `submit {endpoint, method: POST}` envoie un objet JSON vide et traite la réponse comme celle d'un formulaire. Si elle est placée dans `confirm.then`, elle est exécutée après validation du dialogue.

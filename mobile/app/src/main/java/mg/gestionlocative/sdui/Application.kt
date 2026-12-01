@@ -33,6 +33,7 @@ internal fun Application(http: Http, wake: Int) {
     var screen by remember(path, session) { mutableStateOf<Screen?>(null) }
     var failure by remember(path, session) { mutableStateOf<String?>(null) }
     var confirm by remember { mutableStateOf<Action.Confirm?>(null) }
+    var command by remember(path, session) { mutableStateOf<Action.Submit?>(null) }
     var pdf by remember { mutableStateOf<String?>(null) }
     var loggingOut by remember { mutableStateOf(false) }
     val footer = remember(path, session) { ScreenFooter() }
@@ -73,6 +74,7 @@ internal fun Application(http: Http, wake: Int) {
             Action.Refresh -> revision++
             is Action.OpenPdf -> pdf = action.url
             is Action.Confirm -> confirm = action
+            is Action.Submit -> if (command == null) command = action
             Action.Logout -> logout(revoke = true)
             is Action.Share -> {
                 val intent = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, action.text)
@@ -133,6 +135,20 @@ internal fun Application(http: Http, wake: Int) {
                 http.queue(sendingSession).enqueue(submission)
                 FormResult(true, "Demande enregistrée hors ligne.", emptyMap(), null, null)
             }
+        }
+    }
+
+    LaunchedEffect(command, path, session) {
+        val pending = command ?: return@LaunchedEffect
+        try {
+            applyResult(submit(Submission(pending.endpoint, "POST", kotlinx.serialization.json.JsonObject(emptyMap()),
+                emptyMap()), offline = false))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            applyResult(FormResult(false, "Impossible d’envoyer la demande.", emptyMap(), null, null))
+        } finally {
+            command = null
         }
     }
 
@@ -257,11 +273,15 @@ internal fun Application(http: Http, wake: Int) {
         }
     }
     confirm?.let { pending ->
+        fun resolve(accepted: Boolean) {
+            confirm = null
+            action(pending.resolve(accepted))
+        }
         AlertDialog(
-            onDismissRequest = { confirm = null },
+            onDismissRequest = { resolve(false) },
             text = { Text(pending.message) },
-            confirmButton = { TextButton(onClick = { confirm = null; action(pending.then) }) { Text("Confirmer") } },
-            dismissButton = { TextButton(onClick = { confirm = null }) { Text("Annuler") } }
+            confirmButton = { TextButton(onClick = { resolve(true) }) { Text("Confirmer") } },
+            dismissButton = { TextButton(onClick = { resolve(false) }) { Text("Annuler") } }
         )
     }
 }

@@ -22,6 +22,7 @@ internal sealed interface Action {
     data object Refresh : Action
     data class OpenPdf(val url: String) : Action
     data class Confirm(val message: String, val then: Action) : Action
+    data class Submit(val endpoint: String) : Action
     data class Share(val text: String) : Action
     data object Logout : Action
 }
@@ -33,12 +34,21 @@ internal fun JsonObject.action(): Action? = when (type()) {
     "open_pdf" -> string("url")?.let(Action::OpenPdf)
     "share" -> string("text")?.let(Action::Share)
     "logout" -> Action.Logout
+    "submit" -> string("endpoint")?.takeIf {
+        it.startsWith("/api/") && string("method") == "POST"
+    }?.let(Action::Submit)
     "confirm" -> {
         val then = obj("then")?.action()
         val message = string("message")
         if (then != null && message != null) Action.Confirm(message, then) else null
     }
     else -> null
+}
+
+internal fun Action.Confirm.resolve(accepted: Boolean) = then.takeIf { accepted }
+
+internal fun JsonObject.cardButtons() = objects("buttons").filter {
+    it.type() == "button" && it.obj("action")?.action() != null
 }
 
 internal const val LOGIN = "/api/ui/login"

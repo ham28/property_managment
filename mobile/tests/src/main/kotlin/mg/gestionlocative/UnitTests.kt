@@ -84,6 +84,27 @@ private fun versionThirteen() {
     check(checklistValue(options, setOf(JsonPrimitive(99))).isEmpty())
 }
 
+private fun cardActions() {
+    val card = Json.parseToJsonElement("""{
+        "type":"card","action":{"type":"navigate","target":"/api/ui/biens/1"},
+        "buttons":[
+          {"type":"button","label":"Confirmer","variant":"primary",
+           "action":{"type":"confirm","message":"Confirmer ce paiement ?","then":
+                     {"type":"submit","endpoint":"/api/paiements/3/confirmer","method":"POST"}}},
+          {"type":"button","label":"Refuser","variant":"danger_outline",
+           "action":{"type":"navigate","target":"/api/ui/paiements/3/refuser"}},
+          {"type":"button","action":{"type":"inconnue"}}]}""").jsonObject
+    val buttons = card.cardButtons()
+    check(buttons.map { it.string("label") } == listOf("Confirmer", "Refuser"))
+    check(buttons.map { it.string("variant") } == listOf("primary", "danger_outline"))
+    val confirm = buttons[0].obj("action")?.action() as Action.Confirm
+    check(confirm.message == "Confirmer ce paiement ?")
+    check(confirm.resolve(false) == null)
+    check(confirm.resolve(true) == Action.Submit("/api/paiements/3/confirmer"))
+    check(buttons[1].obj("action")?.action() == Action.Navigate("/api/ui/paiements/3/refuser"))
+    check(card.obj("action")?.action() == Action.Navigate("/api/ui/biens/1"))
+}
+
 private fun money() {
     check(formatMoney("650000") == "650 000")
     check(formatMoney("-1234567") == "-1 234 567" && formatMoney("") == "")
@@ -204,7 +225,7 @@ private fun queue() {
 fun main() {
     val tests = listOf("Parseur" to ::parser, "SDUI v1.1 et puces" to ::versionEleven,
         "SDUI v1.2 et listes" to ::versionTwelve, "SDUI v1.3 et checklist" to ::versionThirteen,
-        "Aperçu photo" to ::photoPreview,
+        "Actions de carte et confirmation" to ::cardActions, "Aperçu photo" to ::photoPreview,
         "Montants" to ::money, "Onglet actif" to ::activeTabs, "Déconnexion" to ::logout,
         "Erreurs de formulaire" to ::formErrors, "Cache ETag" to ::etag, "File hors ligne" to ::queue)
     tests.forEach { (name, run) ->
