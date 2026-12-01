@@ -1,13 +1,15 @@
 from django import forms
 from django.db import transaction
+from django.http import Http404
 from django.shortcuts import get_object_or_404
 from django.utils.timezone import localdate
 
 from leases.models import Lease
 from organizations.access import (
-    active_tenants, get_or_create_default_organization, owned_organization, owned_organizations, owned_property,
+    active_tenants, get_or_create_default_organization, is_tenant, owned_organization, owned_organizations, owned_property,
 )
 from payments.services import RentDueState, rent_due_state
+from payments.workflow import due_history, lease_period
 from ui.elements import card, field, list_, row, text
 from ui.format import montant
 from ui.inputs import MoneyField, days
@@ -89,7 +91,8 @@ def property_screen(request, property_id):
     return page("bien", item.name, [
         text("Locataires", "label"),
         list_([card(tenant.account.full_name, lines=[tenant.account.phone],
-                    badge={"label": "Contrat en cours", "tone": "success"} if tenant.pk in ongoing else None)
+                    badge={"label": "Contrat en cours", "tone": "success"} if tenant.pk in ongoing else None,
+                    action=navigate(f"{root}/locataires/{tenant.pk}"))
                for tenant in tenants], "Aucun locataire pour le moment."),
         link("Ajouter un locataire", f"{root}/locataires/nouveau", "secondary"),
         text("État des lieux", "label"), list_(inventory, "Aucun élément."),
@@ -99,6 +102,28 @@ def property_screen(request, property_id):
           [link("Créer le contrat", f"{root}/contrat/nouveau")]),
         link("Modifier le bien", f"{root}/modifier", "secondary"),
     ], subtitle=item.address)
+
+
+@screen("biens/<int:property_id>/locataires/<int:membership_id>")
+def property_tenant_screen(request, property_id, membership_id):
+    if is_tenant(request.user):
+        raise Http404
+    item = owned_property(request.user, property_id)
+    tenant = get_object_or_404(active_tenants(item.organization_id).select_related("account"), pk=membership_id)
+    leases = item.lease_set.filter(tenant=tenant).order_by("-created_at", "-pk")
+    lease = (leases.filter(status=Lease.Status.ACTIVE).first()
+             or leases.filter(status=Lease.Status.PENDING_SIGNATURE).first() or leases.first())
+    if lease:
+        elements = [
+            card("Contrat", lines=[lease.get_status_display(), lease_period(lease).capitalize()],
+                 amount=montant(lease.rent_amount),
+                 buttons=[link("Voir le contrat", f"baux/{lease.pk}/apercu", "secondary")]),
+            *due_history(lease, heading=True),
+        ]
+    else:
+        elements = [text("Aucun contrat pour ce locataire."),
+                    link("Créer le contrat", f"biens/{item.pk}/contrat/nouveau")]
+    return page("fiche_locataire", tenant.account.full_name, elements, subtitle=item.name, active="biens")
 
 
 def property_fields(item=None):

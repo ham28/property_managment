@@ -8,9 +8,11 @@ from django.shortcuts import get_object_or_404
 from django.utils.timezone import localdate, now
 from rest_framework.exceptions import PermissionDenied
 
+from leases.access import party_leases
 from leases.models import Lease
 from organizations.access import get_or_create_default_organization, is_tenant, owned_leases, tenant_leases
-from ui.elements import alert, card, checklist, chips, container, field, list_, text
+from ui.elements import alert, button, card, checklist, chips, field, list_, progress, text
+from ui.elements import link as inline_link
 from ui.format import date_fr, datetime_fr, mois_annee, mois_fr, montant
 from ui.registry import screen
 from ui.workflow import endpoint, form_errors, image_file, invalid, link, navigate, page, photo, submission, success
@@ -40,6 +42,10 @@ def tenant_dues(account, *, active=False):
     leases = tenant_leases(account)
     if active:
         leases = leases.filter(status=Lease.Status.ACTIVE)
+    return annotated_dues(leases)
+
+
+def annotated_dues(leases):
     payments = Payment.objects.filter(rent_due=OuterRef("pk"))
     return rent_dues(leases).annotate(
         paid=Exists(payments.filter(status=Payment.Status.CONFIRMED)),
@@ -62,6 +68,8 @@ def due_badge(state):
 
 
 def tenant_badge(due, today, *, current=False):
+    if due.paid:
+        return due_badge(RentDueState.PAID)
     if due.pending:
         return {"label": "En attente de confirmation", "tone": "warning"}
     if rejected(due):
@@ -84,25 +92,75 @@ def rent_screen(request):
         for due in payable if rejected(due)
     ]
     today = localdate()
-    if unpaid:
-        current, *upcoming = unpaid
+    current = unpaid[0] if unpaid else None
+    if current:
         elements.append(card(mois_annee(current.period), amount=montant(current.amount),
             lines=[f"À payer avant le {current.due_date.day} {mois_fr(current.due_date.month)}"],
             badge=tenant_badge(current, today, current=True), tone="error" if rejected(current) else None))
         if payable:
             elements.append(link("J'ai payé", f"loyers/{payable[0].pk}/declarer"))
-        if upcoming:
-            elements.append(text("Prochains loyers", "label"))
-            for due in upcoming:
-                elements.append(card(f"{mois_annee(due.period)} · {montant(due.amount)}",
-                                     badge=tenant_badge(due, today), tone="error" if rejected(due) else None))
-                if rejected(due):
-                    elements.append(text(f"Motif : {due.latest_reason}", tone="error"))
-    history = [card(f"{mois_annee(due.period)} · {montant(due.amount)}", badge=due_badge(RentDueState.PAID))
-               for due in reversed(dues) if due.paid and due.due_date <= today]
+    upcoming = [due for due in dues if due != current and (not due.paid or due.due_date >= today)]
+    if upcoming:
+        elements.append(text("Prochains loyers", "label"))
+        for due in upcoming:
+            elements.append(card(f"{mois_annee(due.period)} · {montant(due.amount)}",
+                                 badge=tenant_badge(due, today), tone="error" if rejected(due) else None))
+            if rejected(due):
+                elements.append(text(f"Motif : {due.latest_reason}", tone="error"))
+    history = [due for due in reversed(dues) if due.paid and due.due_date < today][:3]
     if history:
-        elements.extend([text("Historique", "label"), list_(history, "")])
+        elements.extend([text("Historique", "label"), list_([
+            card(f"{mois_annee(due.period)} · {montant(due.amount)}", badge=due_badge(RentDueState.PAID))
+            for due in history
+        ], "")])
+    if any(due.paid for due in dues):
+        elements.append(inline_link("Voir tout l'historique", navigate("mon-loyer/historique")))
     return page("mon_loyer", "Mon loyer", elements, tenant=True)
+
+
+def lease_period(lease):
+    return f"du {date_fr(lease.start_date)} au {date_fr(lease.end_date)}"
+
+
+def due_history(lease, *, heading=False):
+    today = localdate()
+    latest_confirmation = Payment.objects.filter(rent_due=OuterRef("pk"), status=Payment.Status.CONFIRMED).order_by(
+        F("decided_at").desc(nulls_last=True), "-declared_at", "-pk",
+    )
+    dues = list(annotated_dues([lease]).annotate(
+        paid_at=Subquery(latest_confirmation.values("decided_at")[:1]),
+        paid_declared_at=Subquery(latest_confirmation.values("declared_at")[:1]),
+        paid_method=Subquery(latest_confirmation.values("method")[:1]),
+    ))
+    paid = sum(due.paid for due in dues)
+    elements = [progress(100 * paid // len(dues) if dues else 0, f"{paid} mois payés sur {len(dues)}")]
+    if heading:
+        elements.append(text("Loyers", "label"))
+    for due in dues:
+        lines = []
+        if due.paid:
+            date = date_fr(localdate(due.paid_at or due.paid_declared_at))[:5]
+            lines.append(f"Payé le {date} · {due.paid_method}")
+        elif rejected(due):
+            lines.append(f"Motif : {due.latest_reason}")
+        elif not due.pending and due.due_date < today:
+            days = (today - due.due_date).days
+            lines.append(f"{days} {'jour' if days == 1 else 'jours'} de retard")
+        elements.append(card(f"{mois_annee(due.period)} · {montant(due.amount)}", badge=tenant_badge(due, today),
+                             lines=lines or None, tone="error" if rejected(due) else None))
+    return elements
+
+
+@screen("mon-loyer/historique")
+def tenant_history(request):
+    if not is_tenant(request.user):
+        raise PermissionDenied("Cet écran est réservé aux locataires.")
+    leases = party_leases(request.user).select_related("property").order_by("-created_at", "-pk")
+    lease = leases.filter(status=Lease.Status.ACTIVE).first() or leases.first()
+    return page("historique_locataire", "Historique de mes paiements",
+                due_history(lease) if lease else [text("Aucun contrat pour le moment.")],
+                tenant=True, active="mon-loyer",
+                subtitle=f"{lease.property.name} · {lease_period(lease)}" if lease else None)
 
 
 @screen("loyers/<int:due_id>/declarer")
@@ -139,14 +197,29 @@ def payment_card(payments, *, review=False):
     months = [mois_annee(row.rent_due.period) for row in payments]
     period = months[0] if len(months) == 1 else f"{months[0]} → {months[-1]}"
     total = montant(sum(row.amount for row in payments))
-    lines = [f"{total} · {payment.method} · déclaré le {date_fr(localdate(payment.declared_at))[:5]}"]
-    if len(months) > 1:
-        lines.append(f"{len(months)} mois : {', '.join(months)}")
-    if review and payment.reference:
+    summary = f"{total} · {payment.method} · déclaré le {date_fr(localdate(payment.declared_at))[:5]}"
+    tenant = payment.declared_by.full_name
+    root = f"paiements/{payment.pk}"
+    if review:
+        lines = [summary]
+        if len(months) > 1:
+            lines.append(f"{len(months)} mois : {', '.join(months)}")
+        if payment.reference:
+            lines.append(f"Référence : {payment.reference}")
+        return card(f"{tenant} · {period}", lines=lines,
+                    image_url=f"/api/{root}/justificatif" if payment.proof else None)
+    period_line = period if len(months) == 1 else f"{period} · {len(months)} mois : {', '.join(months)}"
+    lines = [period_line, summary]
+    if payment.reference:
         lines.append(f"Référence : {payment.reference}")
-    return card(f"{payment.declared_by.full_name} · {period}", lines=lines,
-        image_url=f"/api/paiements/{payment.pk}/justificatif" if review and payment.proof else None,
-        buttons=None if review else [link("Refuser", f"paiements/{payment.pk}/refuser", "secondary")])
+    actions = [
+        button("Confirmer", {
+            "type": "confirm", "message": f"Confirmer le paiement de {tenant} pour {period} ({total}) ?",
+            "then": {"type": "submit", "endpoint": f"/api/{root}/confirmer", "method": "POST"},
+        }),
+        button("Refuser", navigate(f"{root}/refuser"), "danger_outline"),
+    ]
+    return card(f"{tenant} · {payment.rent_due.lease.property.name}", lines=lines, buttons=actions)
 
 
 def navigation_badge(account, target):
@@ -171,11 +244,7 @@ def owner_rents(request):
     elements = []
     if batches:
         elements.append(text(f"À valider · {len(batches)}", "label"))
-        for payments in batches.values():
-            pk = payments[0].pk
-            elements.append(container([payment_card(payments), submission(
-                f"confirmation-{pk}", [], f"paiements/{pk}/confirmer", label="Confirmer",
-            )]))
+        elements.extend(payment_card(payments) for payments in batches.values())
     late, current = [], []
     today = localdate()
     for due in rent_dues(owned_leases(request.user).filter(status=Lease.Status.ACTIVE)).select_related("lease__tenant"):
