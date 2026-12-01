@@ -47,6 +47,43 @@ private fun versionEleven() {
         == Action.Share("Code 482913"))
 }
 
+private fun versionThirteen() {
+    val screen = parseScreen("""{
+        "schema_version":1,
+        "navigation":{"type":"tabs","items":[
+          {"target":"/api/ui/loyers","badge":{"label":"2","tone":"error"}},
+          {"target":"/api/ui/compte","badge":{"label":"","tone":"neutral"}}]},
+        "elements":[
+          {"type":"alert","tone":"error","title":"Paiement refusé","text":"Preuve illisible",
+           "action":{"type":"navigate","target":"/api/ui/loyers/5/declarer","label":"Déclarer à nouveau"}},
+          {"type":"card","tone":"warning"},{"type":"text","tone":"success"},{"type":"inconnu"},
+          {"type":"form","fields":[{"type":"checklist","key":"rent_dues","required":true,
+            "value":[5],"total_label":"Total à payer","options":[
+              {"value":5,"label":"Novembre","amount":650000},{"value":"6","label":"Décembre","amount":650000}]}]}]}""")
+    val (alert, card, text, form) = screen.elements
+    check(screen.elements.map { it.type() } == listOf("alert", "card", "text", "form"))
+    check(alert.string("title") == "Paiement refusé" && alert.string("text") == "Preuve illisible")
+    check(alert.string("tone") == "error" && alert.obj("action")?.action() == Action.Navigate("/api/ui/loyers/5/declarer"))
+    check(card.string("tone") == "warning" && text.string("tone") == "success")
+    check(screen.tabs[0].obj("badge")?.string("label") == "2")
+    check(screen.tabs[0].obj("badge")?.string("tone") == "error")
+    check(screen.tabs[1].obj("badge")?.string("label") == "")
+
+    val field = form.formFields().inputFields().single()
+    check(field.type() == "checklist" && field.flag("required") && field.string("total_label") == "Total à payer")
+    val options = field.checkOptions()
+    val initial = field.array("value").toSet()
+    check(checklistTotal(options, initial) == "650 000 Ar")
+    val checked = initial + JsonPrimitive("6")
+    check(checklistTotal(options, checked) == "1 300 000 Ar")
+    check(checklistValue(options, checked).toString() == """[5,"6"]""")
+    val unchecked = checked - JsonPrimitive(5)
+    check(checklistTotal(options, unchecked) == "650 000 Ar")
+    check(checklistValue(options, unchecked).toString() == """["6"]""")
+    check(checklistTotal(options, emptySet()) == "0 Ar")
+    check(checklistValue(options, setOf(JsonPrimitive(99))).isEmpty())
+}
+
 private fun money() {
     check(formatMoney("650000") == "650 000")
     check(formatMoney("-1234567") == "-1 234 567" && formatMoney("") == "")
@@ -166,7 +203,8 @@ private fun queue() {
 
 fun main() {
     val tests = listOf("Parseur" to ::parser, "SDUI v1.1 et puces" to ::versionEleven,
-        "SDUI v1.2 et listes" to ::versionTwelve, "Aperçu photo" to ::photoPreview,
+        "SDUI v1.2 et listes" to ::versionTwelve, "SDUI v1.3 et checklist" to ::versionThirteen,
+        "Aperçu photo" to ::photoPreview,
         "Montants" to ::money, "Onglet actif" to ::activeTabs, "Déconnexion" to ::logout,
         "Erreurs de formulaire" to ::formErrors, "Cache ETag" to ::etag, "File hors ligne" to ::queue)
     tests.forEach { (name, run) ->

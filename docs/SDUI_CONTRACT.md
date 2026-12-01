@@ -58,3 +58,9 @@ Navigation : "navigation":{"type":"tabs","active":"<target de l'onglet courant>"
 Éléments : link {label, action} (lien texte discret, pas un bouton) ; pdf_viewer {url, filename, exportable} : toutes les pages affichées comme images défilantes + boutons « Enregistrer le PDF » et « Partager » ; photo_picker : aperçu de la photo (capturée ou choisie) avec « Changer la photo » et « Retirer ».
 Champ list : {"type":"list","key","label","item_placeholder","add_label","suggestions":[...],"value":[...]} lignes de texte (ajouter, supprimer, toucher une suggestion ajoute une ligne) ; envoyé comme tableau JSON de chaînes, lignes vides ignorées.
 Réponse de soumission : "message" affiché en bandeau bref.
+
+## Ajouts v1.3
+
+Éléments : alert {tone: error|warning|success|neutral, title, text, action?} = bandeau coloré bien visible avec icône (rouge pour error) ; card.tone (mêmes valeurs) = bordure et fond teintés ; text.tone = error|success colore un texte.
+Champ checklist : {"type":"checklist","key","label","options":[{"value","label","amount"}],"value":[valeurs cochées],"total_label":"Total à payer"} = cases à cocher ; avec total_label, affiche en direct la somme des amount cochés (format « 1 300 000 Ar ») ; envoyé comme tableau JSON des value cochées ; au moins une case si required.
+Navigation : items[].badge = {"label":"2","tone":"error"} = pastille sur l'onglet (label vide = simple point).

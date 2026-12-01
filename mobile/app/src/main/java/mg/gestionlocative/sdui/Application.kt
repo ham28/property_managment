@@ -198,7 +198,22 @@ internal fun Application(http: Http, wake: Int) {
                                     NavigationBarItem(
                                         selected = selected == target,
                                         onClick = { if (path != target || navigator.size > 1) navigator = arrayListOf(target) },
-                                        icon = { icon(tab.string("icon"))?.let { Icon(it, null) } },
+                                        icon = {
+                                            BadgedBox(badge = {
+                                                tab.obj("badge")?.let { badge ->
+                                                    val (background, foreground) = badgeColors(badge.string("tone"))
+                                                    val label = badge.string("label").orEmpty()
+                                                    if (label.isBlank()) Badge(containerColor = foreground)
+                                                    else Badge(containerColor = foreground, contentColor = background) {
+                                                        Text(label)
+                                                    }
+                                                }
+                                            }) {
+                                                Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+                                                    icon(tab.string("icon"))?.let { Icon(it, null) }
+                                                }
+                                            }
+                                        },
                                         label = { Text(tab.string("label").orEmpty()) }
                                     )
                                 }

@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "screen": "declarer",
+  "title": "Déclarer un paiement",
+  "navigation": {
+    "type": "tabs",
+    "active": "/api/ui/mon-loyer",
+    "items": [
+      {"label": "Mon loyer", "icon": "money", "target": "/api/ui/mon-loyer", "badge": {"label": "", "tone": "error"}},
+      {"label": "Mon contrat", "icon": "file", "target": "/api/ui/pdf"},
+      {"label": "Compte", "icon": "user", "target": "/api/ui/compte"}
+    ]
+  },
+  "elements": [
+    {
+      "type": "form",
+      "id": "paiement",
+      "fields": [
+        {
+          "type": "checklist",
+          "key": "months",
+          "label": "Mois à régler",
+          "required": true,
+          "value": [5],
+          "total_label": "Total à payer",
+          "options": [
+            {"value": 5, "label": "Novembre 2026", "amount": 650000},
+            {"value": 6, "label": "Décembre 2026", "amount": 650000}
+          ]
+        }
+      ],
+      "submit": {"label": "Déclarer", "endpoint": "/mock/paiement", "method": "POST", "offline_queue": true},
+      "cancel": {"label": "Annuler", "action": {"type": "back"}}
+    }
+  ]
+}

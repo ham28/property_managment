@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "screen": "mon-loyer",
+  "title": "Mon loyer",
+  "navigation": {
+    "type": "tabs",
+    "active": "/api/ui/mon-loyer",
+    "items": [
+      {"label": "Mon loyer", "icon": "money", "target": "/api/ui/mon-loyer", "badge": {"label": "", "tone": "error"}},
+      {"label": "Mon contrat", "icon": "file", "target": "/api/ui/pdf"},
+      {"label": "Compte", "icon": "user", "target": "/api/ui/compte"}
+    ]
+  },
+  "elements": [
+    {
+      "type": "alert",
+      "tone": "error",
+      "title": "Paiement refusé",
+      "text": "La preuve du paiement de novembre est illisible.",
+      "action": {"type": "navigate", "target": "/api/ui/loyers/5/declarer", "label": "Déclarer à nouveau"}
+    },
+    {"type": "text", "value": "Deux mois à régler", "tone": "error", "variant": "label"},
+    {
+      "type": "list",
+      "items": [
+        {"type": "card", "title": "Novembre 2026", "amount": "650 000 Ar", "tone": "error"},
+        {"type": "card", "title": "Décembre 2026", "amount": "650 000 Ar"}
+      ]
+    }
+  ]
+}

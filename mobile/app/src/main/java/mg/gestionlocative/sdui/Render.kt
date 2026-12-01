@@ -9,6 +9,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
@@ -91,8 +92,36 @@ private fun RenderElement(node: JsonObject, context: RenderContext, files: Scree
                 "label" -> type.labelMedium
                 else -> type.bodyLarge
             }
-            val color = if (variant in setOf("subtitle", "caption", "label")) SecondaryText else LocalContentColor.current
+            val color = when (val tone = node.string("tone")) {
+                "error", "success" -> badgeColors(tone).second
+                else -> if (variant in setOf("subtitle", "caption", "label")) SecondaryText else LocalContentColor.current
+            }
             Text(node.string("value").orEmpty(), style = style, color = color)
+        }
+        "alert" -> {
+            val (background, foreground) = badgeColors(node.string("tone"))
+            OutlinedCard(
+                Modifier.fillMaxWidth(), shape = CardShape, border = BorderStroke(1.dp, foreground),
+                colors = CardDefaults.outlinedCardColors(containerColor = background, contentColor = foreground)
+            ) {
+                Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    icon("warning")?.let { Icon(it, null) }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        node.string("title")?.let { Text(it, style = type.titleMedium, fontWeight = FontWeight.Bold) }
+                        node.string("text")?.let { Text(it, style = type.bodyLarge) }
+                        val button = node.obj("action")
+                        val action = button?.action()
+                        val label = button?.string("label")
+                        if (action != null && !label.isNullOrBlank()) {
+                            OutlinedButton(
+                                onClick = { context.act(action) }, modifier = Modifier.heightIn(min = 48.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = foreground),
+                                border = BorderStroke(1.dp, foreground)
+                            ) { Text(label) }
+                        }
+                    }
+                }
+            }
         }
         "button" -> if (!node.flag("pinned")) RenderButton(node, context.act)
         "link" -> node.obj("action")?.action()?.let { action ->
@@ -105,16 +134,22 @@ private fun RenderElement(node: JsonObject, context: RenderContext, files: Scree
         "card" -> {
             val action = node.obj("action")?.action()
             val modifier = if (action == null) Modifier else Modifier.clickable { context.act(action) }
+            val tint = node.string("tone")?.takeIf { it in setOf("error", "warning", "success", "neutral") }
+                ?.let(::badgeColors)
+            val detailColor = tint?.second ?: SecondaryText
             OutlinedCard(
-                modifier.fillMaxWidth(), shape = CardShape, border = BorderStroke(1.dp, Border),
-                colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface)
+                modifier.fillMaxWidth(), shape = CardShape, border = BorderStroke(1.dp, tint?.second ?: Border),
+                colors = CardDefaults.outlinedCardColors(
+                    containerColor = tint?.first ?: MaterialTheme.colorScheme.surface,
+                    contentColor = tint?.second ?: MaterialTheme.colorScheme.onSurface
+                )
             ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     node.string("image_url")?.let { RemoteImage(context, it, null) }
                     Text(node.string("title").orEmpty(), style = type.titleMedium)
-                    node.string("subtitle")?.let { Text(it, style = type.bodyMedium, color = SecondaryText) }
+                    node.string("subtitle")?.let { Text(it, style = type.bodyMedium, color = detailColor) }
                     node.string("amount")?.let { Text(it, style = AmountStyle) }
-                    node.labels("lines").forEach { Text(it, style = type.bodyMedium, color = SecondaryText) }
+                    node.labels("lines").forEach { Text(it, style = type.bodyMedium, color = detailColor) }
                     node.obj("badge")?.let { badge ->
                         val (background, foreground) = badgeColors(badge.string("tone"))
                         Surface(color = background, contentColor = foreground, shape = CardShape) {

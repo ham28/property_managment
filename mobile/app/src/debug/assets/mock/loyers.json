@@ -14,7 +14,8 @@
       {
         "label": "Loyers",
         "icon": "money",
-        "target": "/api/ui/loyers"
+        "target": "/api/ui/loyers",
+        "badge": {"label": "1", "tone": "error"}
       },
       {
         "label": "Compte",
@@ -72,6 +73,7 @@
     {
       "type": "card",
       "title": "Maison Antsirabe",
+      "tone": "error",
       "lines": [
         "450 000 Ar · 2 jours de retard"
       ],
@@ -95,6 +97,11 @@
         "label": "Payé",
         "tone": "success"
       }
+    },
+    {
+      "type": "link",
+      "label": "Voir l'exemple côté locataire",
+      "action": {"type": "navigate", "target": "/api/ui/mon-loyer"}
     }
   ]
 }

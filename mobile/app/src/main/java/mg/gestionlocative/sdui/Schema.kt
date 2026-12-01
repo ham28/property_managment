@@ -11,7 +11,7 @@ internal fun JsonObject.type() = string("type")
 
 private val elementTypes = setOf(
     "container", "text", "button", "card", "list", "image", "divider", "progress", "menu",
-    "form", "signature_pad", "photo_picker", "pdf_viewer", "steps", "switcher", "link"
+    "form", "signature_pad", "photo_picker", "pdf_viewer", "steps", "switcher", "link", "alert"
 )
 
 internal fun List<JsonElement>.elements() = filterIsInstance<JsonObject>().filter { it.type() in elementTypes }
@@ -68,7 +68,7 @@ internal fun parseScreen(body: String): Screen {
 
 internal val captureTypes = setOf("photo_picker", "signature_pad")
 private val inputTypes = captureTypes + setOf(
-    "text", "number", "money", "date", "select", "textarea", "phone", "password", "switch", "list"
+    "text", "number", "money", "date", "select", "textarea", "phone", "password", "switch", "list", "checklist"
 )
 
 internal fun JsonObject.formFields() = objects("fields").filter {
@@ -116,6 +116,23 @@ internal fun JsonObject.inputValue(raw: String): JsonElement = when (type()) {
 internal fun listValue(lines: List<String>) = JsonArray(lines.mapNotNull {
     it.trim().takeIf(String::isNotEmpty)?.let(::JsonPrimitive)
 })
+
+internal data class CheckOption(val value: JsonPrimitive, val label: String, val amount: Long)
+
+internal fun JsonObject.checkOptions() = objects("options").mapNotNull {
+    val value = it["value"] as? JsonPrimitive
+    if (value == null || value == JsonNull) null
+    else CheckOption(value, it.string("label").orEmpty(), it.string("amount")?.toLongOrNull() ?: 0)
+}.distinctBy(CheckOption::value)
+
+internal fun checklistValue(options: List<CheckOption>, checked: Set<JsonElement>) =
+    JsonArray(options.filter { it.value in checked }.map(CheckOption::value))
+
+internal fun checklistTotal(options: List<CheckOption>, checked: Set<JsonElement>): String {
+    val total = options.asSequence().filter { it.value in checked }
+        .fold(java.math.BigInteger.ZERO) { sum, option -> sum + option.amount.toBigInteger() }
+    return "${formatMoney(total.toString())} Ar"
+}
 
 internal data class FormResult(
     val ok: Boolean, val message: String, val errors: Map<String, String>,

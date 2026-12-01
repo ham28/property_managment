@@ -2,6 +2,7 @@ package mg.gestionlocative.sdui
 
 import android.app.DatePickerDialog
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
@@ -10,6 +11,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.OffsetMapping
@@ -35,6 +37,7 @@ internal fun RenderForm(node: JsonObject, context: RenderContext, captures: Scre
     val inputs = fields.inputFields()
     val values = remember(endpoint) { mutableStateMapOf<String, String>() }
     val lists = remember(endpoint) { mutableStateMapOf<String, List<String>>() }
+    val checks = remember(endpoint) { mutableStateMapOf<String, Set<JsonElement>>() }
     val files = remember(endpoint) { mutableStateMapOf<String, Attachment>() }
     var errors by remember(endpoint) { mutableStateOf(emptyMap<String, String>()) }
     var busy by remember(endpoint) { mutableStateOf(false) }
@@ -45,6 +48,7 @@ internal fun RenderForm(node: JsonObject, context: RenderContext, captures: Scre
 
     fun value(field: JsonObject) = values[field.string("key")] ?: field.string("value").orEmpty()
     fun entries(field: JsonObject) = lists[field.string("key")] ?: field.labels("value")
+    fun checked(field: JsonObject) = checks[field.string("key")] ?: field.array("value").toSet()
 
     fun send() {
         if (busy) return
@@ -56,6 +60,7 @@ internal fun RenderForm(node: JsonObject, context: RenderContext, captures: Scre
                 in captureTypes -> name !in attachments
                 "switch" -> false
                 "list" -> listValue(entries(field)).isEmpty()
+                "checklist" -> checklistValue(field.checkOptions(), checked(field)).isEmpty()
                 else -> raw.isBlank()
             }
             when {
@@ -76,7 +81,11 @@ internal fun RenderForm(node: JsonObject, context: RenderContext, captures: Scre
         val payload = buildJsonObject {
             inputs.filter { it.type() !in captureTypes }.forEach { field ->
                 put(requireNotNull(field.string("key")),
-                    if (field.type() == "list") listValue(entries(field)) else field.inputValue(value(field)))
+                    when (field.type()) {
+                        "list" -> listValue(entries(field))
+                        "checklist" -> checklistValue(field.checkOptions(), checked(field))
+                        else -> field.inputValue(value(field))
+                    })
             }
         }
         focus.clearFocus()
@@ -119,6 +128,11 @@ internal fun RenderForm(node: JsonObject, context: RenderContext, captures: Scre
                     lists[name] = lines
                     errors = errors - name
                 }
+            } else if (field.type() == "checklist") {
+                ChecklistInput(field, checked(field), errors[name]) { selection ->
+                    checks[name] = selection
+                    errors = errors - name
+                }
             } else {
                 Input(field, value(field), errors[name]) { raw ->
                     values[name] = raw
@@ -155,6 +169,34 @@ internal fun RenderForm(node: JsonObject, context: RenderContext, captures: Scre
         }
     } else {
         controls()
+    }
+}
+
+@Composable
+private fun ChecklistInput(
+    field: JsonObject, checked: Set<JsonElement>, error: String?, change: (Set<JsonElement>) -> Unit
+) {
+    val options = field.checkOptions()
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(field.string("label").orEmpty(), style = MaterialTheme.typography.labelLarge)
+        options.forEach { option ->
+            val selected = option.value in checked
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    .toggleable(value = selected, role = Role.Checkbox) {
+                        change(if (it) checked + option.value else checked - option.value)
+                    },
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Checkbox(checked = selected, onCheckedChange = null)
+                Text(option.label)
+            }
+        }
+        field.string("total_label")?.let {
+            Text("$it · ${checklistTotal(options, checked)}", style = MaterialTheme.typography.labelLarge)
+        }
+        FieldMessage(error, field.string("hint"))
     }
 }
 
