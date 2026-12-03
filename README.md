@@ -20,14 +20,20 @@ python manage.py test
 La clé secrète se lit dans une variable d'environnement (voir `config/settings.py`) : à définir en production.
 
 ## Mobile
+L'application est **connectée au serveur réel par défaut**. Lancer d'abord le backend (section précédente), puis :
 ```bash
 cd mobile
-./gradlew :app:assembleDebug -Pmock=false -PbaseUrl=http://localhost:8000/
+./gradlew :app:assembleDebug -PbaseUrl=http://localhost:8000/
 adb reverse tcp:8000 tcp:8000
 adb install -r app/build/outputs/apk/debug/app-debug.apk
-./gradlew :tests:unitTest
 ```
-Pour tester sans serveur, ajouter `-Pmock=true` (écrans simulés).
+- Le port de `-PbaseUrl` et d'`adb reverse` doit être celui de `runserver` (8000 dans cet exemple).
+- Depuis Android Studio sur un émulateur, l'adresse par défaut est `http://10.0.2.2:8000/` (aucune option nécessaire). Sur un téléphone branché en USB, utiliser les commandes ci-dessus.
+- Les écrans simulés ne servent qu'aux démonstrations sans serveur : ajouter `-Pmock=true`.
+- Un APK construit avant le commit « Debug : serveur réel par défaut » est en mode simulé : faire `git pull`, puis reconstruire et réinstaller l'application.
+- Message « Écran introuvable » : un autre programme occupe le port, ou l'adresse ne correspond pas au serveur lancé.
+
+Tests de l'application : `./gradlew :tests:unitTest`.
 
 ## Parcours de test
 1. Créer un compte propriétaire, ajouter un bien et son état des lieux.
