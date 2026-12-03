@@ -31,7 +31,7 @@ android {
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
-            buildConfigField("boolean", "MOCK", (providers.gradleProperty("mock").orElse("true").get() == "true").toString())
+            buildConfigField("boolean", "MOCK", (providers.gradleProperty("mock").orElse("false").get() == "true").toString())
         }
         release {
             isMinifyEnabled = true

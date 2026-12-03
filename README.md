@@ -27,7 +27,7 @@ adb reverse tcp:8000 tcp:8000
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ./gradlew :tests:unitTest
 ```
-Par défaut, le debug utilise des écrans simulés (`-Pmock=true`), sans serveur.
+Pour tester sans serveur, ajouter `-Pmock=true` (écrans simulés).
 
 ## Parcours de test
 1. Créer un compte propriétaire, ajouter un bien et son état des lieux.
