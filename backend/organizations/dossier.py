@@ -1,16 +1,16 @@
-import re
 from uuid import uuid4
 
 from django import forms
 from django.db import transaction
 from django.db.models import F
-from django.http import Http404
+from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404
 from django.utils.timezone import localdate, now
 from rest_framework.exceptions import PermissionDenied
 
 from ui.elements import alert, button, card, chips, field, row, text
 from ui.format import date_fr
+from ui.inputs import CIN_NUMBER, NAME, PHONE, PatternField, normalize_phone
 from ui.registry import screen
 from ui.workflow import command_button, endpoint, form_errors, image_file, invalid, link, navigate, page, photo, submission, success
 
@@ -86,8 +86,9 @@ def cin_row(profile, *, editable=False):
         url = photo_url(profile, side) if present else None
         if editable:
             picker = photo(f"cin_{side}", f"Photo du {side}", hint="Prenez la photo bien à plat, sans reflet.")
+            picker["upload"] = {"endpoint": f"/api/mon-dossier/cin/{side}", "method": "POST"}
             if url:
-                picker["image_url"] = url
+                picker["preview_url"] = url
             entries.append(picker)
         elif url:
             entries.append({"type": "image", "url": url, "alt": f"Photo du {side}"})
@@ -131,9 +132,37 @@ def lock_profile(profile):
     require_editable(profile)
 
 
-class PhotosForm(forms.Form):
-    cin_recto = forms.ImageField(required=False)
-    cin_verso = forms.ImageField(required=False)
+class PhotoForm(forms.Form):
+    file = forms.ImageField()
+
+
+@endpoint("POST")
+def upload_cin(request, side):
+    if side not in CIN:
+        raise Http404
+    field_name = f"cin_{side}"
+    saved = None
+    try:
+        with transaction.atomic():
+            profile = my_profile(request)
+            lock_profile(profile)
+            form = PhotoForm(request.data, request.FILES)
+            if not form.is_valid():
+                return form_errors(form)
+            image = form.cleaned_data["file"]
+            photo = getattr(profile, field_name)
+            storage, previous = photo.storage, photo.name
+            extension = image.image.format.lower()
+            photo.save(f"{uuid4().hex}.{extension}", image, save=False)
+            saved = photo
+            profile.save(update_fields=[field_name])
+            if previous:
+                transaction.on_commit(lambda: storage.delete(previous), robust=True)
+    except Exception:
+        if saved:
+            saved.delete(save=False)
+        raise
+    return JsonResponse({"ok": True, "preview_url": photo_url(profile, side)})
 
 
 @endpoint("POST")
@@ -141,49 +170,25 @@ class PhotosForm(forms.Form):
 def submit_dossier(request):
     profile = my_profile(request)
     lock_profile(profile)
-    form = PhotosForm(request.data, request.FILES)
-    if not form.is_valid():
-        return form_errors(form)
-    errors = {key: "Ajoutez cette photo." for key, value in form.cleaned_data.items()
-              if not value and not getattr(profile, key)}
+    errors = {f"cin_{side}": "Photo manquante." for side in CIN if not getattr(profile, f"cin_{side}")}
     if not profile.guarantors.exists():
         errors["garants"] = "Ajoutez au moins un garant."
     if errors:
         return invalid(errors)
-    new_files, old_files = [], []
-    try:
-        for key, value in form.cleaned_data.items():
-            if value:
-                previous = getattr(profile, key)
-                if previous:
-                    old_files.append((previous.storage, previous.name))
-                extension = {"jpeg": "jpg", "tiff": "tif"}.get(value.image.format.lower(), value.image.format.lower())
-                previous.save(f"{uuid4().hex}.{extension}", value, save=False)
-                new_files.append(previous)
-        profile.status, profile.submitted_at = Status.PENDING, now()
-        profile.decided_at, profile.decided_by, profile.reject_reason = None, None, ""
-        profile.save()
-    except Exception:
-        for file in new_files:
-            file.delete(save=False)
-        raise
-    for storage, name in old_files:
-        transaction.on_commit(lambda storage=storage, name=name: storage.delete(name), robust=True)
-    return success("Dossier envoyé.", "mon-dossier")
+    profile.status, profile.submitted_at = Status.PENDING, now()
+    profile.decided_at, profile.decided_by, profile.reject_reason = None, None, ""
+    profile.save(update_fields=["status", "submitted_at", "decided_at", "decided_by", "reject_reason"])
+    return success("Dossier envoyé.", next_action={**navigate("mon-loyer"), "reset": True})
 
 
 class GuarantorForm(forms.ModelForm):
-    cin_number = forms.CharField()
+    full_name = PatternField(NAME, max_length=255)
+    phone = PatternField(PHONE, normalize=normalize_phone, max_length=32)
+    cin_number = PatternField(CIN_NUMBER)
 
     class Meta:
         model = Guarantor
         fields = ("full_name", "phone", "address", "cin_number", "relation", "relation_other")
-
-    def clean_cin_number(self):
-        number = "".join(self.cleaned_data["cin_number"].split())
-        if not re.fullmatch(r"[0-9]{12}", number):
-            raise forms.ValidationError("Saisissez les 12 chiffres du numéro de CIN.")
-        return number
 
     def clean(self):
         data = super().clean()
@@ -208,7 +213,9 @@ def guarantor_screen(request, guarantor_id=None):
         ("address", "Adresse", "text", "Quartier, ville"),
         ("cin_number", "Numéro de CIN", "text", "12 chiffres"),
     ]
-    fields = [field(key, label, kind, True, placeholder=placeholder, value=getattr(guarantor, key, None))
+    rules = {"full_name": NAME, "phone": PHONE, "cin_number": CIN_NUMBER}
+    fields = [field(key, label, kind, True, placeholder=placeholder, value=getattr(guarantor, key, None),
+                    validation=rules.get(key))
               for key, label, kind, placeholder in config]
     fields.extend([
         field("relation", "Relation avec le locataire", "select", True, value=getattr(guarantor, "relation", None),
@@ -234,12 +241,12 @@ def save_guarantor(request, guarantor_id=None, *, delete=False):
     guarantor = get_object_or_404(profile.guarantors, pk=guarantor_id) if guarantor_id else Guarantor(profile=profile)
     if delete:
         guarantor.delete()
-        return success("Garant supprimé.", "mon-dossier")
+        return success("Garant supprimé.", next_action={"type": "back", "count": 1})
     form = GuarantorForm(request.data, instance=guarantor)
     if not form.is_valid():
         return form_errors(form)
     form.save()
-    return success("Garant enregistré.", "mon-dossier")
+    return success("Garant enregistré.", next_action={"type": "back", "count": 1})
 
 
 create_guarantor = endpoint("POST")(save_guarantor)
@@ -261,7 +268,7 @@ def dossier_card(profile, root):
     count = profile.guarantors.count()
     lines = ([f"CIN et {count} {'garant' if count == 1 else 'garants'} envoyés le {short_date(profile.submitted_at)}"]
              if profile.submitted_at else None)
-    label = "Voir le dossier" if profile.status in (Status.VALIDATED, Status.REJECTED) else "Examiner le dossier"
+    label = "Examiner le dossier"
     return card("Dossier", badge=profile_badge(profile), lines=lines, buttons=[link(label, f"{root}/dossier", "secondary")])
 
 
@@ -310,7 +317,7 @@ def decide_dossier(request, profile, status, reason=""):
     if not updated:
         raise PermissionDenied("Ce dossier n’est pas en attente de validation.")
     return success("Dossier validé." if status == Status.VALIDATED else "Dossier refusé.",
-                   next_action={"type": "refresh"} if status == Status.VALIDATED else {"type": "back"})
+                   next_action={"type": "back", "count": 1 if status == Status.VALIDATED else 2})
 
 
 @endpoint("POST")

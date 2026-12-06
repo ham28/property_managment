@@ -1,7 +1,7 @@
 from organizations.access import get_or_create_default_organization, is_tenant
 from organizations.dossier import profile_badge, tenant_profile
 from payments.workflow import rent_screen
-from properties.workflow import properties_screen
+from payments.dashboard import dashboard_screen
 
 from .elements import button, card, text
 from .registry import screen
@@ -15,7 +15,7 @@ def ping(request):
 
 @screen("home")
 def home(request):
-    return rent_screen(request) if is_tenant(request.user) else properties_screen(request)
+    return rent_screen(request) if is_tenant(request.user) else dashboard_screen(request)
 
 
 @screen("compte")

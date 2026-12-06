@@ -5,7 +5,7 @@ from django.shortcuts import get_object_or_404
 from django.utils.timezone import now
 
 from accounts.models import Account
-from accounts.workflow import RegisterForm, account_fields
+from accounts.workflow import RegisterForm, account_fields, accounts_with_phone
 from ui.registry import screen
 from ui.workflow import endpoint, form_errors, invalid, page, submission, success
 
@@ -59,7 +59,7 @@ def create_tenant(request, organization_id):
     if not bound.is_valid():
         return form_errors(bound)
     data = bound.cleaned_data
-    if Account.objects.filter(phone=data["phone"]).exists():
+    if accounts_with_phone(data["phone"]).exists():
         return invalid({"phone": "Ce numéro est déjà utilisé."})
     try:
         with transaction.atomic():

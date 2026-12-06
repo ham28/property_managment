@@ -20,13 +20,15 @@
               "key": "cin_recto",
               "label": "Photo du recto",
               "hint": "Prenez la photo bien à plat, sans reflet.",
-              "image_url": "/mock/cin-recto.png"
+              "preview_url": "/mock/cin-recto.png",
+              "upload": {"endpoint": "/api/mon-dossier/cin/recto", "method": "POST"}
             },
             {
               "type": "photo_picker",
               "key": "cin_verso",
               "label": "Photo du verso",
-              "hint": "Prenez la photo bien à plat, sans reflet."
+              "hint": "Prenez la photo bien à plat, sans reflet.",
+              "upload": {"endpoint": "/api/mon-dossier/cin/verso", "method": "POST"}
             }
           ]
         }

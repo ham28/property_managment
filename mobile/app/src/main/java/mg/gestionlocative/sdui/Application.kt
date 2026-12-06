@@ -41,10 +41,13 @@ internal fun Application(http: Http, wake: Int) {
     val snack = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
-    fun back(): Boolean {
+    fun back(count: Int = 1): Boolean {
         when {
             pdf != null -> pdf = null
-            navigator.size > 1 -> navigator = ArrayList(navigator.dropLast(1))
+            navigator.size > 1 -> {
+                navigator = ArrayList(navigator.pop(count))
+                revision++
+            }
             else -> return false
         }
         return true
@@ -70,8 +73,11 @@ internal fun Application(http: Http, wake: Int) {
 
     fun action(action: Action?) {
         when (action) {
-            is Action.Navigate -> if (action.target != path) navigator = ArrayList(navigator + action.target)
-            Action.Back -> back()
+            is Action.Navigate -> {
+                navigator = ArrayList(navigator.navigate(action))
+                if (action.reset) revision++
+            }
+            is Action.Back -> if (!back(action.count)) revision++
             Action.Refresh -> revision++
             is Action.OpenPdf -> pdf = action.url
             is Action.Confirm -> confirm = action

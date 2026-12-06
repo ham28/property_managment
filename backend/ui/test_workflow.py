@@ -78,7 +78,7 @@ class WorkflowTests(TestCase):
         page = client.get("/api/ui/compte").json()
         self.assertEqual(page["elements"][-1]["action"], {"type": "logout"})
         self.assertEqual([item["target"] for item in page["navigation"]["items"]],
-                         ["/api/ui/biens", "/api/ui/loyers", "/api/ui/compte"])
+                         ["/api/ui/tableau-de-bord", "/api/ui/biens", "/api/ui/compte"])
         self.assertEqual([item["target"] for item in self.tenant_api.get("/api/ui/compte").json()["navigation"]["items"]],
                          ["/api/ui/mon-loyer", "/api/ui/mon-contrat", "/api/ui/compte"])
         self.assertTrue(Organization.objects.filter(owner=owner, name=owner.full_name).exists())
@@ -96,7 +96,8 @@ class WorkflowTests(TestCase):
             (property_url, self.item.name, "biens"), (f"{property_url}/modifier", "Modifier le bien", "biens"),
             (f"{property_url}/elements/nouveau", "État des lieux", "biens"),
             (f"{property_url}/locataires/nouveau", "Ajouter un locataire", "biens"),
-            (f"{property_url}/contrat/nouveau", "Créer le contrat", "biens"), ("/api/ui/loyers", "Loyers", "loyers"),
+            (f"{property_url}/contrat/nouveau", "Créer le contrat", "biens"),
+            ("/api/ui/tableau-de-bord", "Tableau de bord", "tableau-de-bord"),
             (f"/api/ui/baux/{self.lease.pk}/relecture", "Relire le contrat", "biens"),
         ]
         for client, screens in [
@@ -119,7 +120,7 @@ class WorkflowTests(TestCase):
                         self.assertEqual(page["layout"], "focused")
                         self.assertEqual(page["elements"][-1]["type"], "link")
                     self.assert_no_legacy_copy(page)
-        for route in ("organisations", "organisations/nouvelle", "paiements", "baux", "baux/nouveau"):
+        for route in ("organisations", "organisations/nouvelle", "paiements", "baux", "baux/nouveau", "loyers"):
             self.assertEqual(self.owner_api.get(f"/api/ui/{route}").status_code, 404)
         for route in ("register/locataire", "invitations/1"):
             self.assertEqual(APIClient().get(f"/api/ui/{route}").status_code, 404)
@@ -150,7 +151,8 @@ class WorkflowTests(TestCase):
         response = self.post(self.client, "auth/login", {"phone": data["phone"], "password": data["password"]})
         self.assertEqual(response["Authorization"], token)
         response = self.client.get("/api/ui/home", headers={"Authorization": token})
-        self.assertEqual([item["label"] for item in response.json()["navigation"]["items"]], ["Biens", "Loyers", "Compte"])
+        self.assertEqual([item["label"] for item in response.json()["navigation"]["items"]],
+                         ["Tableau de bord", "Biens", "Compte"])
         account = Account.objects.get(phone=data["phone"])
         organization = Organization.objects.get(owner=account, name=data["full_name"])
         self.assertTrue(organization.organizationmembership_set.filter(
@@ -226,8 +228,8 @@ class WorkflowTests(TestCase):
         owner_home = self.owner_api.get("/api/ui/home")
         self.assertContains(owner_home, self.item.name)
         self.assertNotContains(owner_home, self.other_item.name)
-        self.assertEqual(owner_home.json(), self.owner_api.get("/api/ui/biens").json())
-        self.assertContains(self.owner_api.get("/api/ui/loyers"), "3 jours de retard")
+        self.assertEqual(owner_home.json(), self.owner_api.get("/api/ui/tableau-de-bord").json())
+        self.assertEqual(owner_home.json()["elements"][-1]["items"][0]["badge"]["label"], "En retard · 3 j")
         tenant_home = self.tenant_api.get("/api/ui/home").json()
         self.assertEqual(tenant_home, self.tenant_api.get("/api/ui/mon-loyer").json())
         self.assertEqual([item["target"] for item in tenant_home["navigation"]["items"]],
@@ -254,7 +256,8 @@ class WorkflowTests(TestCase):
         response = self.tenant_api.get("/api/ui/mon-loyer")
         entry, pay = response.json()["elements"][:2]
         self.assertEqual(entry["badge"]["label"], "En retard")
-        self.assertContains(self.owner_api.get("/api/ui/loyers"), "3 jours de retard")
+        dashboard = self.owner_api.get("/api/ui/tableau-de-bord").json()
+        self.assertEqual(dashboard["elements"][-1]["items"][0]["badge"]["label"], "En retard · 3 j")
         declaration = self.tenant_api.get(pay["action"]["target"]).json()
         self.assertTrue(next(item["submit"]["offline_queue"] for item in declaration["elements"] if item["type"] == "form"))
         path = "loyers/declarer"
@@ -267,7 +270,7 @@ class WorkflowTests(TestCase):
         self.assertIsNotNone(payment.batch)
         self.assertFalse(payment.proof)
         confirmation = f"paiements/{payment.pk}/confirmer"
-        self.assertContains(self.owner_api.get("/api/ui/loyers"), payment.declared_by.full_name)
+        self.assertContains(self.owner_api.get("/api/ui/tableau-de-bord"), payment.declared_by.full_name)
         self.assertEqual(self.post(client_for(self.other_owner), confirmation).status_code, 404)
         self.assertEqual(self.post(self.tenant_api, confirmation).status_code, 403)
         self.assertEqual(self.post(self.owner_api, confirmation).status_code, 200)
@@ -318,10 +321,10 @@ class WorkflowTests(TestCase):
         self.assertEqual(PaymentEvent.objects.count(), 3)
         self.assertIn("months", self.post(self.tenant_api, "loyers/declarer",
             {"months": ids, "method": "Virement"}).json()["errors"])
-        owner_page = self.owner_api.get("/api/ui/loyers").json()
-        self.assertEqual(owner_page["elements"][0]["value"], "À valider · 1")
-        self.assertIn("2 000 Ar", owner_page["elements"][1]["lines"][1])
-        self.assertEqual(owner_page["navigation"]["items"][1]["badge"], {"label": "1", "tone": "warning"})
+        owner_page = self.owner_api.get("/api/ui/tableau-de-bord").json()
+        self.assertEqual(owner_page["elements"][-1]["items"][0]["badge"]["label"], "À valider")
+        self.assertIn("2 000 Ar", owner_page["elements"][-1]["items"][0]["lines"][2])
+        self.assertEqual(owner_page["navigation"]["items"][0]["badge"], {"label": "1", "tone": "warning"})
         self.assertEqual(self.post(self.owner_api, f"paiements/{payments[1].pk}/rejeter",
                                   {"reason": "Preuve illisible"}).status_code, 200)
         self.assertEqual(Payment.objects.filter(status=Payment.Status.REJECTED).count(), 3)
@@ -380,12 +383,12 @@ class WorkflowTests(TestCase):
         }).status_code, 200)
         payment = Payment.objects.get(rent_due=self.due)
         first, last = map(mois_annee, (self.due.period, second.period))
-        response = self.owner_api.get("/api/ui/loyers").json()
+        response = self.owner_api.get("/api/ui/tableau-de-bord").json()
         self.assertFalse(any(node["type"] in {"button", "form", "container"} for node in response["elements"]))
-        batch = response["elements"][1]
+        batch = response["elements"][-1]["items"][0]
         self.assertEqual(batch["type"], "card")
-        self.assertEqual(batch["title"], f"{self.tenant.full_name} · {self.item.name}")
-        self.assertEqual(batch["lines"], [f"{first} → {last} · 2 mois : {first}, {last}",
+        self.assertEqual((batch["title"], batch["subtitle"]), (self.tenant.full_name, self.item.name))
+        self.assertEqual(batch["lines"][1:], [f"{first} → {last} · 2 mois : {first}, {last}",
             f"1 000 Ar · Virement · déclaré le {date_fr(localdate(payment.declared_at))[:5]}", "Référence : AB123"])
         confirm, reject = batch["buttons"]
         self.assertEqual((confirm["label"], confirm["variant"]), ("Confirmer", "primary"))
@@ -414,17 +417,19 @@ class WorkflowTests(TestCase):
         self.assertEqual(self.owner_api.get(tenant_path).status_code, 403)
         owner = self.owner_api.get(owner_path).json()
         tenant = self.tenant_api.get(tenant_path).json()
-        self.assertEqual(owner["navigation"]["active"], "/api/ui/biens")
+        self.assertEqual(owner["navigation"]["active"], "/api/ui/tableau-de-bord")
         self.assertEqual(tenant["navigation"]["active"], "/api/ui/mon-loyer")
-        contract, progress, heading, *dues, dossier = owner["elements"]
+        contact, contract, dossier, progress, heading, *dues = owner["elements"]
+        self.assertEqual([btn["action"]["type"] for btn in contact["children"]], ["call", "sms"])
         self.assertEqual(dossier["title"], "Dossier")
         self.assertEqual(contract["buttons"][0]["action"]["target"], f"/api/ui/baux/{self.lease.pk}/apercu")
-        self.assertEqual(heading["value"], "Loyers")
+        self.assertEqual(heading["value"], "Historique des paiements")
         self.assertEqual(progress, {"type": "progress", "value": 20, "label": "1 mois payés sur 5"})
         self.assertEqual(tenant["elements"], [progress, *dues])
         self.assertEqual([due["badge"]["label"] for due in dues],
-                         ["Payé", "En attente de confirmation", "En retard", "Refusé", "À venir"])
+                         ["Payé", "À valider", "En retard", "Refusé", "À venir"])
         self.assertEqual(dues[0]["lines"], [f"Payé le {date_fr(localdate())[:5]} · Virement"])
+        self.assertEqual(dues[1]["lines"], [f"Déclaré le {date_fr(localdate())[:5]} · Virement"])
         self.assertEqual(dues[2]["lines"], ["3 jours de retard"])
         self.assertEqual(dues[3]["lines"], ["Motif : Preuve illisible"])
         self.assertEqual(dues[3]["tone"], "error")
@@ -437,7 +442,7 @@ class WorkflowTests(TestCase):
         owner_elements = self.owner_api.get(
             f"/api/ui/biens/{self.other_item.pk}/locataires/{self.lease.tenant_id}"
         ).json()["elements"]
-        self.assertEqual(owner_elements[0]["value"], "Aucun contrat pour ce locataire.")
-        self.assertEqual(owner_elements[1]["action"]["target"], f"/api/ui/biens/{self.other_item.pk}/contrat/nouveau")
+        self.assertEqual(owner_elements[1]["value"], "Aucun contrat pour ce locataire.")
+        self.assertEqual(owner_elements[2]["action"]["target"], f"/api/ui/biens/{self.other_item.pk}/contrat/nouveau")
         self.assertEqual(self.tenant_api.get("/api/ui/mon-loyer/historique").json()["elements"][0]["value"],
                          "Aucun contrat pour le moment.")

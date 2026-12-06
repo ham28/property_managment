@@ -1,11 +1,14 @@
 from django import forms
 from django.contrib.auth import authenticate
 from django.db import IntegrityError, transaction
+from django.db.models import F, Value
+from django.db.models.functions import Replace
 from django.http import HttpResponse
 from rest_framework.authtoken.models import Token
 
 from organizations.access import get_or_create_default_organization
 from ui.elements import field, link, menu, screen_response
+from ui.inputs import NAME, PASSWORD, PHONE, PatternField, normalize_phone
 from ui.registry import screen
 from ui.workflow import endpoint, form_errors, invalid, navigate, submission, success
 
@@ -17,24 +20,32 @@ class LoginForm(forms.Form):
     password = forms.CharField(strip=False, max_length=128)
 
     def clean_phone(self):
-        return "".join(self.cleaned_data["phone"].split())
+        return normalize_phone(self.cleaned_data["phone"])
 
 
 class RegisterForm(LoginForm):
-    full_name = forms.CharField(max_length=255)
+    full_name = PatternField(NAME, max_length=255)
+    phone = PatternField(PHONE, normalize=normalize_phone, max_length=32)
+    password = PatternField(PASSWORD, strip=False, max_length=128)
 
-    def clean_password(self):
-        password = self.cleaned_data["password"]
-        if not password.strip():
-            raise forms.ValidationError("Saisissez un mot de passe.")
-        return password
+    def clean_phone(self):
+        return self.cleaned_data["phone"]
+
+
+def accounts_with_phone(phone):
+    normalized = F("phone")
+    for separator in " .-\t\r\n\u00a0\u202f":
+        normalized = Replace(normalized, Value(separator), Value(""))
+    alternatives = [phone, f"+261{phone[1:]}"] if phone.startswith("0") else [phone]
+    return Account.objects.alias(compact_phone=normalized).filter(compact_phone__in=alternatives)
 
 
 def account_fields(password_hint=None):
     return [
-        field("full_name", "Nom complet", required=True, placeholder="Ex. Hery Rakoto"),
-        field("phone", "Téléphone", "phone", True, placeholder="034 00 000 00"),
-        field("password", "Mot de passe", "password", True, placeholder="Choisissez un mot de passe", hint=password_hint),
+        field("full_name", "Nom complet", required=True, placeholder="Ex. Hery Rakoto", validation=NAME),
+        field("phone", "Téléphone", "phone", True, placeholder="034 00 000 00", validation=PHONE),
+        field("password", "Mot de passe", "password", True, placeholder="Choisissez un mot de passe", hint=password_hint,
+              validation=PASSWORD),
     ]
 
 
@@ -63,7 +74,13 @@ def login(request):
     bound = LoginForm(request.data)
     if not bound.is_valid():
         return form_errors(bound)
-    account = authenticate(request, **bound.cleaned_data)
+    phone = bound.cleaned_data["phone"]
+    stored = Account.objects.filter(phone=phone).values_list("phone", flat=True).first()
+    if stored is None:
+        matches = list(accounts_with_phone(phone).values_list("phone", flat=True)[:2])
+        if len(matches) == 1:
+            stored = matches[0]
+    account = authenticate(request, phone=stored or phone, password=bound.cleaned_data["password"])
     if account is None:
         return invalid({"password": "Téléphone ou mot de passe incorrect."})
     token, _ = Token.objects.get_or_create(user=account)
@@ -76,6 +93,8 @@ def register(request):
     if not bound.is_valid():
         return form_errors(bound)
     data = bound.cleaned_data
+    if accounts_with_phone(data["phone"]).exists():
+        return invalid({"phone": "Ce numéro est déjà utilisé."})
     try:
         with transaction.atomic():
             account = Account.objects.create_user(**data)

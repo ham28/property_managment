@@ -10,21 +10,23 @@ from leases.screens import ending_actions
 from organizations.access import (
     active_tenants, get_or_create_default_organization, is_tenant, owned_organization, owned_organizations, owned_property,
 )
-from organizations.dossier import dossier_card
+from organizations.dossier import Status as ProfileStatus, dossier_card
 from payments.services import RentDueState, rent_due_state
 from payments.workflow import due_history
-from ui.elements import card, field, list_, row, text
+from ui.elements import button, card, field, list_, row, text
 from ui.format import montant
-from ui.inputs import MoneyField, days
+from ui.inputs import RENT, ROOMS, SURFACE, MoneyField, days
 from ui.registry import screen
-from ui.workflow import command_button, endpoint, form_errors, image_file, invalid, link, navigate, page, photo, submission, success
+from ui.workflow import DASHBOARD, command_button, endpoint, form_errors, image_file, invalid, link, navigate, page, photo, submission, success
 
 from .inventory import inventory_locked, lock_inventory, require_editable_inventory
 from .models import Property, PropertyItem
 
 
 class PropertyForm(forms.ModelForm):
-    rent_amount = MoneyField(min_value=0)
+    rent_amount = MoneyField(RENT, min_value=1)
+    surface_m2 = MoneyField(SURFACE, required=False)
+    rooms = MoneyField(ROOMS, required=False)
 
     class Meta:
         model = Property
@@ -120,25 +122,40 @@ def property_tenant_screen(request, property_id, membership_id):
     leases = item.lease_set.filter(tenant=tenant)
     refresh_lease_statuses(leases, today)
     lease = current_contract(leases.exclude(status=Lease.Status.DRAFT, renewed_from__isnull=False), pending_first=True)
+    root = f"biens/{item.pk}/locataires/{tenant.pk}"
+    phone = tenant.account.phone
+    profile = getattr(tenant, "profile", None)
+    dossier = dossier_card(profile, root)
+    pending = profile and profile.status == ProfileStatus.PENDING
+    elements = []
     if lease:
-        elements = [
-            card("Contrat", lines=[lease_period(lease).capitalize()], badge=status_badge(lease),
-                 amount=montant(lease.rent_amount),
-                 buttons=[link("Voir le contrat", f"baux/{lease.pk}/apercu", "secondary"), *ending_actions(lease, today)]),
-            *due_history(lease, heading=True),
-        ]
         if banner := lease_alert(lease, today):
             if can_renew(lease, today):
                 action = command_button("Renouveler le contrat", f"baux/{lease.pk}/renouveler")
                 banner["action"] = {**action["action"], "label": action["label"]}
             elements.append(banner)
-    else:
-        elements = [text("Aucun contrat pour ce locataire."),
-                    link("Créer le contrat", f"biens/{item.pk}/contrat/nouveau")]
-    root = f"biens/{item.pk}/locataires/{tenant.pk}"
-    if dossier := dossier_card(getattr(tenant, "profile", None), root):
+    elements.append({"type": "row", "children": [
+        button("Appeler", {"type": "call", "phone": phone}, "secondary"),
+        button("SMS", {"type": "sms", "phone": phone}, "secondary"),
+    ]})
+    if dossier and pending:
         elements.append(dossier)
-    return page("fiche_locataire", tenant.account.full_name, elements, subtitle=item.name, active="biens")
+    if lease:
+        period = lease_period(lease).capitalize() if lease.end_date else "Durée indéterminée"
+        elements.append(card("Contrat", lines=[period], badge=status_badge(lease),
+                             amount=montant(lease.rent_amount), buttons=[
+                                 link("Voir le contrat", f"baux/{lease.pk}/apercu", "secondary"),
+                                 *ending_actions(lease, today),
+                             ]))
+    else:
+        elements.extend([text("Aucun contrat pour ce locataire."),
+                         link("Créer le contrat", f"biens/{item.pk}/contrat/nouveau")])
+    if dossier and not pending:
+        elements.append(dossier)
+    if lease:
+        elements.extend(due_history(lease, heading="Historique des paiements"))
+    return page("fiche_locataire", tenant.account.full_name, elements,
+                subtitle=f"{item.name} · {phone}", active=DASHBOARD)
 
 
 @endpoint("POST")
@@ -162,10 +179,12 @@ def property_fields(item=None):
               options=[{"value": value, "label": label} for value, label in reversed(Property.Kind.choices)]),
         field("furnished", "Logement meublé", "switch", value=item.furnished if item else False),
         field("address", "Adresse", required=True, value=item.address if item else None, placeholder="Quartier, ville"),
-        row(field("rent_amount", "Loyer (Ar)", "money", True, value=item.rent_amount if item else None, placeholder="650 000"),
+        row(field("rent_amount", "Loyer (Ar)", "money", True, value=item.rent_amount if item else None,
+                  placeholder="650 000", validation=RENT),
             field("due_day", "Jour de paiement", "select", True, value=item.due_day if item else None, options=days())),
-        row(field("surface_m2", "Surface (m²)", "number", value=item.surface_m2 if item else None, placeholder="Facultatif"),
-            field("rooms", "Pièces", "number", value=item.rooms if item else None, placeholder="Facultatif")),
+        row(field("surface_m2", "Surface (m²)", "number", value=item.surface_m2 if item else None,
+                  placeholder="Facultatif", validation=SURFACE),
+            field("rooms", "Pièces", "number", value=item.rooms if item else None, placeholder="Facultatif", validation=ROOMS)),
         field("description", "Description (facultatif)", "textarea", value=item.description if item else None,
               placeholder="Ex. Séjour, 2 chambres, cuisine"),
     ]

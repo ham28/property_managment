@@ -9,6 +9,8 @@ from rest_framework.exceptions import NotAuthenticated
 
 from payments.workflow import navigation_badge
 from organizations.dossier import EDITABLE, dossier_screen, tenant_profile
+from organizations.access import require_owner
+from .workflow import DASHBOARD
 
 from .registry import resolve_screen
 
@@ -32,6 +34,8 @@ def ui_screen(request, path):
         return JsonResponse({"detail": "Écran introuvable."}, status=404)
     if path not in PUBLIC_SCREENS and not request.user.is_authenticated:
         raise NotAuthenticated("Un jeton d’authentification est requis.")
+    if path in (DASHBOARD, f"{DASHBOARD}/recapitulatif"):
+        require_owner(request.user)
 
     profile = (tenant_profile(request.user) if request.user.is_authenticated
                and path != "mon-dossier" and not path.startswith("mon-dossier/") else None)

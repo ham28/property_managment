@@ -53,6 +53,18 @@ class ContractAndDossierTests(TestCase):
         self.assertEqual((response.json()["screen"], response.json()["layout"]), ("mon_dossier", "focused"))
         response = self.tenant_api.post(dossier, {}, format="multipart")
         self.assertEqual(set(response.json()["errors"]), {"cin_recto", "cin_verso", "garants"})
+        self.assertEqual(response.json()["errors"]["cin_recto"], "Photo manquante.")
+        upload = f"{dossier}/cin/recto"
+        self.assertEqual(self.owner_api.post(upload, {"file": png()}, format="multipart").status_code, 404)
+        self.assertEqual(self.tenant_api.post(upload, {"file": png()}, format="multipart").json(),
+                         {"ok": True, "preview_url": photo_url})
+        self.profile.refresh_from_db()
+        old = self.profile.cin_recto.name
+        with self.captureOnCommitCallbacks(execute=True):
+            self.assertEqual(self.tenant_api.post(upload, {"file": png(ink="#920000")}, format="multipart").status_code, 200)
+        self.profile.refresh_from_db()
+        self.assertNotEqual(self.profile.cin_recto.name, old)
+        self.assertFalse(self.profile.cin_recto.storage.exists(old))
         body = {"full_name": "Jean Rabe", "phone": "034 00 000 00", "address": "Antananarivo",
                 "cin_number": "0123", "relation": "other"}
         response = self.tenant_api.post(guarantors, body, format="json")
@@ -62,8 +74,17 @@ class ContractAndDossierTests(TestCase):
         guarantor = self.profile.guarantors.get()
         self.assertEqual(guarantor.cin_number, "012345678901")
         self.assertEqual(self.tenant_api.put(f"{guarantors}/{guarantor.pk}", body, format="json").status_code, 200)
-        self.assertEqual(self.tenant_api.post(dossier, {"cin_recto": png(), "cin_verso": png()},
-                                              format="multipart").status_code, 200)
+        elements = self.tenant_api.get("/api/ui/mon-dossier").json()["elements"]
+        recto, _ = next(node for node in elements if node["type"] == "form")["fields"][0]["fields"]
+        self.assertEqual(recto["preview_url"], photo_url)
+        self.assertEqual(recto["upload"], {"endpoint": upload, "method": "POST"})
+        missing = self.tenant_api.post(dossier, {}, format="json")
+        self.assertEqual(missing.json()["errors"], {"cin_verso": "Photo manquante."})
+        self.assertEqual(self.tenant_api.post(f"{dossier}/cin/verso", {"file": png()}, format="multipart").status_code, 200)
+        response = self.tenant_api.post(dossier, {}, format="json")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["next"], {"type": "navigate", "target": "/api/ui/mon-loyer", "reset": True})
+        self.assertEqual(self.tenant_api.post(upload, {"file": png()}, format="multipart").status_code, 403)
         self.profile.refresh_from_db()
         self.assertEqual(self.profile.status, TenantProfile.Status.PENDING)
         with self.assertRaises(ValueError):
@@ -80,11 +101,14 @@ class ContractAndDossierTests(TestCase):
             response.close()
         for account in (self.other_owner, self.other_tenant):
             self.assertEqual(client_for(account).get(photo_url).status_code, 404)
-        self.assertEqual(self.owner_api.post(f"{review}/refuser", {"reason": "Photo illisible"},
-                                            format="json").status_code, 200)
+        response = self.owner_api.post(f"{review}/refuser", {"reason": "Photo illisible"}, format="json")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["next"], {"type": "back", "count": 2})
         self.assertContains(self.tenant_api.get("/api/ui/compte"), "Photo illisible")
         self.assertEqual(self.tenant_api.post(dossier, {}, format="multipart").status_code, 200)
-        self.assertEqual(self.owner_api.post(f"{review}/valider", {}, format="json").status_code, 200)
+        response = self.owner_api.post(f"{review}/valider", {}, format="json")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["next"], {"type": "back", "count": 1})
         self.profile.refresh_from_db()
         self.assertEqual(self.profile.status, TenantProfile.Status.VALIDATED)
         self.assertEqual(self.profile.decided_by, self.owner)

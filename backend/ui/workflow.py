@@ -10,6 +10,9 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from .elements import button, form, screen_response
 
 
+DASHBOARD = "tableau-de-bord"
+
+
 def navigate(path):
     return {"type": "navigate", "target": f"/api/ui/{path}"}
 
@@ -45,10 +48,10 @@ def page(name, title, elements, *, tenant=False, active=None, subtitle=None, lay
     tabs = (
         [("Mon loyer", "money", "mon-loyer"), ("Mon contrat", "file", "mon-contrat"), ("Compte", "user", "compte")]
         if tenant else
-        [("Biens", "home", "biens"), ("Loyers", "money", "loyers"), ("Compte", "user", "compte")]
+        [("Tableau de bord", "chart", DASHBOARD), ("Biens", "home", "biens"), ("Compte", "user", "compte")]
     )
     return screen_response(name, title, elements, {
-        "type": "tabs", "active": navigate(active or tabs[0][2])["target"], "items": [
+        "type": "tabs", "active": navigate(active or ("mon-loyer" if tenant else "biens"))["target"], "items": [
         {"label": label, "icon": icon, "target": navigate(path)["target"]}
         for label, icon, path in tabs
     ]} if layout != "focused" else None, subtitle=subtitle, layout=layout)

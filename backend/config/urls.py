@@ -36,6 +36,7 @@ urlpatterns = [
     path("api/leases/<int:lease_id>/preview", leases.preview),
     path("api/leases/<int:lease_id>/verify", leases.verify),
     path("api/mon-dossier", dossier.submit_dossier),
+    path("api/mon-dossier/cin/<str:side>", dossier.upload_cin),
     path("api/mon-dossier/garants", dossier.create_guarantor),
     path("api/mon-dossier/garants/<int:guarantor_id>", dossier.change_guarantor),
     path("api/mon-dossier/garants/<int:guarantor_id>/supprimer", dossier.delete_guarantor),

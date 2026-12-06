@@ -4,7 +4,7 @@ from rest_framework.exceptions import PermissionDenied
 from organizations.access import is_tenant, owned_property
 from ui.elements import alert, card, field, list_, list_field, pdf_viewer, progress, row, text
 from ui.format import date_fr, montant
-from ui.inputs import days
+from ui.inputs import MONEY, RENT, days
 from ui.registry import screen
 from ui.workflow import command_button, link, page, submission
 
@@ -36,8 +36,10 @@ def lease_fields(property, lease=None):
         field("end_conditions", "Conditions de fin (facultatif)", "textarea", visible_when=open_,
               value=lease.end_conditions if lease else None,
               placeholder="Ex. Le propriétaire peut reprendre le logement pour y habiter."),
-        row(field("rent_amount", "Loyer (Ar)", "money", True, value=lease.rent_amount if lease else property.rent_amount),
-            field("deposit_amount", "Caution (Ar)", "money", True, value=lease.deposit_amount if lease else property.rent_amount)),
+        row(field("rent_amount", "Loyer (Ar)", "money", True, value=lease.rent_amount if lease else property.rent_amount,
+                  validation=RENT),
+            field("deposit_amount", "Caution (Ar)", "money", True, value=lease.deposit_amount if lease else property.rent_amount,
+                  validation=MONEY)),
         field("due_day", "Jour de paiement", "select", True,
               value=lease.due_day if lease else property.due_day, options=days()),
         list_field("clauses", "Clauses particulières (facultatif)",

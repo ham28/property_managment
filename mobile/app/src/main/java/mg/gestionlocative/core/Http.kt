@@ -114,8 +114,16 @@ internal class Http(private val context: Context) {
         if (token != session) throw IOException("La session a changé.")
         require(form.method in setOf("POST", "PUT")) { "Méthode de soumission invalide." }
         if (BuildConfig.MOCK) {
+            val side = form.endpoint.removePrefix("/api/mon-dossier/cin/")
+            if (side in setOf("recto", "verso") && form.files.containsKey("file")) {
+                return Reply(200, """{"ok":true,"preview_url":"/mock/cin-$side.png"}""")
+            }
             return if (form.endpoint in setOf("/mock/login", "/mock/register")) {
                 Reply(200, """{"ok":true,"message":"Connexion réussie.","token":"demo","next":{"type":"navigate","target":"/api/ui/home"}}""")
+            } else if (form.endpoint == "/mock/dossier") {
+                Reply(200, """{"ok":true,"message":"Dossier envoyé.","next":{"type":"navigate","target":"/api/ui/mon-loyer","reset":true}}""")
+            } else if (form.endpoint == "/mock/garant") {
+                Reply(200, """{"ok":true,"message":"Garant enregistré.","next":{"type":"back","count":1}}""")
             } else {
                 Reply(200, """{"ok":true,"message":"Enregistrement simulé.","next":null}""")
             }

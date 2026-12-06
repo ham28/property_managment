@@ -53,12 +53,17 @@ internal fun RenderForm(node: JsonObject, context: RenderContext, captures: Scre
     fun send() {
         if (busy) return
         val inputs = fields.visibleFormFields(values).inputFields()
-        val visibleKeys = inputs.mapNotNull { it.string("key") }.toSet()
-        val attachments = captures.files.toMap().filterKeys { it in captureKeys } +
+        val immediateKeys = (inputs + captures.fields).filter { it.uploadEndpoint() != null }
+            .mapNotNull { it.string("key") }.toSet()
+        if (immediateKeys.any { it in captures.uploads }) return
+        val visibleKeys = inputs.mapNotNull { it.string("key") }.toSet() - immediateKeys
+        val attachments = captures.files.toMap().filterKeys { it in captureKeys && it !in immediateKeys } +
             files.filterKeys { it in visibleKeys }
         errors = inputs.mapNotNull { field ->
             val name = requireNotNull(field.string("key"))
-            val raw = value(field)
+            if (name in immediateKeys) return@mapNotNull null
+            val raw = field.preparedValue(value(field))
+            val patternError = field.patternError(raw)
             val missing = when (field.type()) {
                 in captureTypes -> name !in attachments && field.string("image_url").isNullOrBlank()
                 "switch" -> false
@@ -68,6 +73,7 @@ internal fun RenderForm(node: JsonObject, context: RenderContext, captures: Scre
             }
             when {
                 field.flag("required") && missing -> name to "Ce champ est obligatoire."
+                patternError != null -> name to patternError
                 !missing && field.type() == "money" && parseMoney(raw) == null -> name to "Saisissez un montant entier."
                 !missing && field.type() == "number" && raw.toBigDecimalOrNull() == null -> name to "Saisissez un nombre valide."
                 else -> null
@@ -76,7 +82,7 @@ internal fun RenderForm(node: JsonObject, context: RenderContext, captures: Scre
         captures.errors.clear()
         captures.fields.forEach { field ->
             val name = field.string("key")
-            if (name != null && name in captureKeys && field.flag("required") && name !in attachments) {
+            if (name != null && name in captureKeys && name !in immediateKeys && field.flag("required") && name !in attachments) {
                 captures.errors[name] = "Ce champ est obligatoire."
             }
         }
@@ -87,7 +93,7 @@ internal fun RenderForm(node: JsonObject, context: RenderContext, captures: Scre
                     when (field.type()) {
                         "list" -> listValue(entries(field))
                         "checklist" -> checklistValue(field.checkOptions(), checked(field))
-                        else -> field.inputValue(value(field))
+                        else -> field.inputValue(field.preparedValue(value(field)))
                     })
             }
         }
@@ -112,8 +118,9 @@ internal fun RenderForm(node: JsonObject, context: RenderContext, captures: Scre
     val cancel = node.obj("cancel")?.string("label")
     val controls: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            ActionButton(submit.string("label").orEmpty(), submit.string("tone"), !busy, click = ::send)
-            if (cancel != null) ActionButton(cancel, "secondary", !busy) { context.act(Action.Back) }
+            ActionButton(submit.string("label").orEmpty(), submit.string("tone"),
+                !busy && captures.uploads.values.none { it }, click = ::send)
+            if (cancel != null) ActionButton(cancel, "secondary", !busy) { context.act(Action.Back()) }
         }
     }
 
@@ -122,7 +129,7 @@ internal fun RenderForm(node: JsonObject, context: RenderContext, captures: Scre
         val name = requireNotNull(field.string("key"))
         key(name) {
             if (field.type() in captureTypes) {
-                CaptureField(field, context, files[name], errors[name], compact) { file ->
+                CaptureField(field, context, captures, files[name], errors[name], compact) { file ->
                     files.setAttachment(name, file)
                     errors = errors - name
                 }

@@ -2,6 +2,8 @@ package mg.gestionlocative.sdui
 
 import java.net.URLEncoder
 import kotlinx.serialization.json.*
+import mg.gestionlocative.core.Attachment
+import mg.gestionlocative.core.Submission
 
 internal fun JsonObject.string(key: String) = (this[key] as? JsonPrimitive)?.contentOrNull
 internal fun JsonObject.obj(key: String) = this[key] as? JsonObject
@@ -19,8 +21,8 @@ private val elementTypes = setOf(
 internal fun List<JsonElement>.elements() = filterIsInstance<JsonObject>().filter { it.type() in elementTypes }
 
 internal sealed interface Action {
-    data class Navigate(val target: String) : Action
-    data object Back : Action
+    data class Navigate(val target: String, val reset: Boolean = false) : Action
+    data class Back(val count: Int = 1) : Action
     data object Refresh : Action
     data class OpenPdf(val url: String) : Action
     data class Confirm(val message: String, val then: Action) : Action
@@ -32,8 +34,8 @@ internal sealed interface Action {
 }
 
 internal fun JsonObject.action(): Action? = when (type()) {
-    "navigate" -> string("target")?.let(Action::Navigate)
-    "back" -> Action.Back
+    "navigate" -> string("target")?.let { Action.Navigate(it, flag("reset")) }
+    "back" -> Action.Back(string("count")?.toIntOrNull()?.coerceAtLeast(1) ?: 1)
     "refresh" -> Action.Refresh
     "open_pdf" -> string("url")?.let(Action::OpenPdf)
     "share" -> string("text")?.let(Action::Share)
@@ -49,6 +51,37 @@ internal fun JsonObject.action(): Action? = when (type()) {
         if (then != null && message != null) Action.Confirm(message, then) else null
     }
     else -> null
+}
+
+internal fun List<String>.navigate(action: Action.Navigate): List<String> = when {
+    action.reset -> listOf(action.target)
+    lastOrNull() == action.target -> this
+    else -> this + action.target
+}
+
+internal fun List<String>.pop(count: Int): List<String> = take((size - count.coerceAtLeast(1)).coerceAtLeast(1))
+
+internal fun JsonObject.preparedValue(raw: String): String =
+    if (flag("strip_spaces")) raw.filterNot(Char::isWhitespace) else raw
+
+internal fun JsonObject.patternError(raw: String): String? {
+    val pattern = string("pattern") ?: return null
+    val value = preparedValue(raw).let { if (type() == "password") it else it.trim() }
+    if (value.isEmpty()) return null
+    return if (runCatching { Regex(pattern).matches(value) }.getOrDefault(true)) null
+    else string("pattern_message") ?: "Vérifiez cette valeur."
+}
+
+internal fun JsonObject.uploadEndpoint(): String? = obj("upload")?.takeIf { it.string("method") == "POST" }
+    ?.string("endpoint")?.takeIf { it.startsWith("/api/") }
+
+internal fun photoSubmission(endpoint: String, photo: Attachment) =
+    Submission(endpoint, "POST", JsonObject(emptyMap()), mapOf("file" to photo))
+
+internal fun uploadPreview(code: Int, body: String): String? {
+    if (code != 200) return null
+    val result = runCatching { Json.parseToJsonElement(body) as? JsonObject }.getOrNull()
+    return result?.takeIf { it.flag("ok") }?.string("preview_url")?.takeIf(String::isNotBlank)
 }
 
 internal fun contactUri(phone: String, message: String? = null): String? {

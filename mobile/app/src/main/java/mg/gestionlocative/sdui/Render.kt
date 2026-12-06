@@ -23,6 +23,10 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import kotlinx.serialization.json.JsonObject
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import mg.gestionlocative.core.Attachment
 import mg.gestionlocative.core.Http
 import mg.gestionlocative.core.Submission
@@ -47,6 +51,8 @@ internal class ScreenAttachments {
     var fields: List<JsonObject> = emptyList()
     val files = mutableStateMapOf<String, Attachment>()
     val errors = mutableStateMapOf<String, String>()
+    val uploads = mutableStateMapOf<String, Boolean>()
+    val previews = mutableStateMapOf<String, String>()
 }
 
 @Composable
@@ -67,9 +73,10 @@ private fun RenderChildren(elements: List<JsonObject>, context: RenderContext, f
 }
 
 @Composable
-internal fun RenderButton(node: JsonObject, act: (Action?) -> Unit, modifier: Modifier = Modifier.fillMaxWidth()) {
+internal fun RenderButton(node: JsonObject, act: (Action?) -> Unit, modifier: Modifier = Modifier.fillMaxWidth(),
+                          enabled: Boolean = true) {
     val action = node.obj("action")?.action() ?: return
-    ActionButton(node.string("label").orEmpty(), node.string("variant"), modifier = modifier) { act(action) }
+    ActionButton(node.string("label").orEmpty(), node.string("variant"), enabled, modifier) { act(action) }
 }
 
 @Composable
@@ -129,7 +136,7 @@ internal fun RenderElement(node: JsonObject, context: RenderContext, files: Scre
                 }
             }
         }
-        "button" -> if (!node.flag("pinned")) RenderButton(node, context.act)
+        "button" -> if (!node.flag("pinned")) RenderButton(node, context.act, enabled = files.uploads.values.none { it })
         "link" -> node.obj("action")?.action()?.let { action ->
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                 TextButton(onClick = { context.act(action) }, modifier = Modifier.heightIn(min = 48.dp)) {
@@ -233,7 +240,7 @@ internal fun RenderElement(node: JsonObject, context: RenderContext, files: Scre
         }
         "form" -> RenderForm(node, context, files)
         "signature_pad", "photo_picker" -> node.string("key")?.let { name ->
-            CaptureField(node, context, files.files[name], files.errors[name]) { attachment ->
+            CaptureField(node, context, files, files.files[name], files.errors[name]) { attachment ->
                 files.files.setAttachment(name, attachment)
                 files.errors.remove(name)
             }
@@ -284,18 +291,51 @@ private fun RemoteImage(context: RenderContext, path: String, alt: String?) {
 
 @Composable
 internal fun CaptureField(
-    node: JsonObject, context: RenderContext, current: Attachment?, error: String?, compact: Boolean = false,
+    node: JsonObject, context: RenderContext, captures: ScreenAttachments, current: Attachment?, error: String?,
+    compact: Boolean = false,
     change: (Attachment?) -> Unit
 ) {
     val label = node.string("label").orEmpty() + if (node.flag("required")) " *" else ""
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (node.type() == "photo_picker") {
             val android = LocalContext.current
-            val path = node.string("image_url")
+            val name = node.string("key").orEmpty()
+            val endpoint = node.uploadEndpoint()
+            val scope = rememberCoroutineScope()
+            val uploading = captures.uploads[name] == true
+            val path = captures.previews[name] ?: node.string("preview_url") ?: node.string("image_url")
             val preview = remember(android, path, context.session) {
                 path?.let { context.http.imageRequest(android, it, context.session) }
             }
-            PhotoPicker(label, current, compact, preview, context.http.images, change)
+            fun upload(attachment: Attachment) {
+                if (endpoint == null) return
+                captures.uploads[name] = true
+                scope.launch {
+                    try {
+                        val url = withContext(Dispatchers.IO) {
+                            val reply = context.http.submit(photoSubmission(endpoint, attachment), context.session)
+                            uploadPreview(reply.code, reply.body)
+                        }
+                        if (url != null) {
+                            captures.previews[name] = url
+                            captures.uploads.remove(name)
+                        } else captures.uploads[name] = false
+                    } catch (cancelled: CancellationException) {
+                        captures.uploads.remove(name)
+                        throw cancelled
+                    } catch (_: Exception) {
+                        captures.uploads[name] = false
+                    }
+                }
+            }
+            PhotoPicker(label, current, compact, preview, context.http.images, uploading) { attachment ->
+                change(attachment)
+                if (attachment != null) upload(attachment) else captures.uploads.remove(name)
+            }
+            if (uploading) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (captures.uploads[name] == false) {
+                TextButton(onClick = { current?.let(::upload) }) { Text("Envoi impossible. Réessayez.") }
+            }
         } else SignaturePad(label, current, change)
         FieldMessage(error, node.string("hint"))
     }

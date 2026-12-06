@@ -291,11 +291,38 @@ private fun queue() {
     }
 }
 
+private fun versionSixteen() {
+    val field = Json.parseToJsonElement("""{"type":"text","pattern":"[0-9]{12}",
+        "pattern_message":"Douze chiffres.","strip_spaces":true}""").jsonObject
+    check(field.preparedValue("012 345\u00a0678 901") == "012345678901")
+    check(field.patternError("012 345 678 901") == null)
+    check(field.patternError("012 345") == "Douze chiffres.")
+    val photo = Json.parseToJsonElement("""{"type":"photo_picker","key":"cin_recto",
+        "upload":{"endpoint":"/api/mon-dossier/cin/recto","method":"POST"}}""").jsonObject
+    val attachment = Attachment(java.io.File("recto.png"), "image/png")
+    val send: (Submission) -> String = { request ->
+        check(request.method == "POST" && request.endpoint == "/api/mon-dossier/cin/recto")
+        check(request.files == mapOf("file" to attachment) && request.values.isEmpty())
+        """{"ok":true,"preview_url":"/api/dossiers/1/cin/recto"}"""
+    }
+    val reply = send(photoSubmission(checkNotNull(photo.uploadEndpoint()), attachment))
+    check(uploadPreview(200, reply) == "/api/dossiers/1/cin/recto")
+    check(uploadPreview(400, reply) == null && uploadPreview(200, """{"ok":false}""") == null)
+    val stack = listOf("/api/ui/home", "/api/ui/fiche", "/api/ui/dossier", "/api/ui/refuser")
+    val reset = parseFormResult("""{"ok":true,"next":{"type":"navigate","target":"/api/ui/mon-loyer","reset":true}}""")
+    check(stack.navigate(reset.next as Action.Navigate) == listOf("/api/ui/mon-loyer"))
+    val back = parseFormResult("""{"ok":true,"next":{"type":"back","count":2}}""").next as Action.Back
+    check(stack.pop(back.count) == stack.take(2))
+    check(stack.pop(99) == stack.take(1))
+    check(parseFormResult("""{"ok":true,"next":{"type":"back"}}""").next == Action.Back())
+}
+
 fun main() {
     val tests = listOf("Parseur" to ::parser, "SDUI v1.1 et puces" to ::versionEleven,
         "SDUI v1.2 et listes" to ::versionTwelve, "SDUI v1.3 et checklist" to ::versionThirteen,
         "Actions de carte et confirmation" to ::cardActions, "Aperçu photo" to ::photoPreview,
         "SDUI v1.5 et champs conditionnels" to ::versionFifteen, "Contact et boutons fixés" to ::contactAndPinned,
+        "SDUI v1.6, photo et navigation" to ::versionSixteen,
         "Montants" to ::money, "Onglet actif" to ::activeTabs, "Déconnexion" to ::logout,
         "Erreurs de formulaire" to ::formErrors, "Cache ETag" to ::etag, "File hors ligne" to ::queue)
     tests.forEach { (name, run) ->

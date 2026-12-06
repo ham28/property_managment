@@ -50,6 +50,7 @@ import mg.gestionlocative.sdui.FieldShape
 @Composable
 internal fun PhotoPicker(
     label: String, current: Attachment?, compact: Boolean, previous: ImageRequest?, imageLoader: ImageLoader,
+    uploading: Boolean,
     change: (Attachment?) -> Unit
 ) {
     val context = LocalContext.current as MainActivity
@@ -58,6 +59,7 @@ internal fun PhotoPicker(
     val picker = rememberSaveable { UUID.randomUUID().toString() }
     var failure by remember { mutableStateOf(false) }
     var importing by remember { mutableStateOf(false) }
+    val enabled = !importing && !uploading
     var replacing by rememberSaveable { mutableStateOf(false) }
     var savedPath by rememberSaveable { mutableStateOf<String?>(null) }
     var savedMime by rememberSaveable { mutableStateOf<String?>(null) }
@@ -178,18 +180,18 @@ internal fun PhotoPicker(
             modifier = Modifier.fillMaxWidth().height(if (compact) 76.dp else 160.dp).clip(FieldShape),
             contentScale = ContentScale.Fit)
         if (compact) {
-            TextButton(onClick = { replacing = !replacing }, enabled = !importing,
+            TextButton(onClick = { replacing = !replacing }, enabled = enabled,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Changer la photo") }
-            if (current != null) TextButton(onClick = { select(null) }, enabled = !importing,
+            if (current != null) TextButton(onClick = { select(null) }, enabled = enabled,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Retirer") }
         } else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ActionButton("Changer la photo", "secondary", !importing, Modifier.weight(1f)) { replacing = !replacing }
-            if (current != null) TextButton(onClick = { select(null) }, enabled = !importing,
+            ActionButton("Changer la photo", "secondary", enabled, Modifier.weight(1f)) { replacing = !replacing }
+            if (current != null) TextButton(onClick = { select(null) }, enabled = enabled,
                 modifier = Modifier.heightIn(min = ButtonHeight)) { Text("Retirer") }
         }
     } else if (compact) {
         Box(Modifier.fillMaxWidth().height(76.dp).clip(FieldShape)
-            .clickable(enabled = !importing) { replacing = !replacing }, contentAlignment = Alignment.Center) {
+            .clickable(enabled = enabled) { replacing = !replacing }, contentAlignment = Alignment.Center) {
             Canvas(Modifier.matchParentSize()) {
                 val inset = 1.dp.toPx()
                 drawRoundRect(FieldBorder, Offset(inset, inset), Size(size.width - 2 * inset, size.height - 2 * inset),
@@ -200,14 +202,14 @@ internal fun PhotoPicker(
         }
     }
     if (compact && replacing) {
-        TextButton(onClick = ::takePhoto, enabled = !importing,
+        TextButton(onClick = ::takePhoto, enabled = enabled,
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Prendre une photo") }
-        TextButton(onClick = ::choosePhoto, enabled = !importing,
+        TextButton(onClick = ::choosePhoto, enabled = enabled,
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Choisir") }
     } else if (!compact && (preview == null || replacing)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ActionButton("Prendre une photo", "secondary", !importing, Modifier.weight(1f), click = ::takePhoto)
-            ActionButton("Choisir", "secondary", !importing, Modifier.weight(1f), click = ::choosePhoto)
+            ActionButton("Prendre une photo", "secondary", enabled, Modifier.weight(1f), click = ::takePhoto)
+            ActionButton("Choisir", "secondary", enabled, Modifier.weight(1f), click = ::choosePhoto)
         }
     }
     if (failure) Text("Aucune photo n’a été reçue. Vous pouvez la choisir dans la galerie.", color = MaterialTheme.colorScheme.error)

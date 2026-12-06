@@ -10,11 +10,12 @@ def _with_optional(payload, **optional):
     return {**payload, **{key: value for key, value in optional.items() if value is not None}}
 
 
-def card(title, *, subtitle=None, lines=None, badge=None, image_url=None, action=None, amount=None, buttons=None, tone=None):
+def card(title, *, subtitle=None, lines=None, badge=None, image_url=None, action=None, amount=None, buttons=None, tone=None,
+         progress=None):
     return _with_optional(
         {"type": "card", "title": title},
         subtitle=subtitle, lines=lines, badge=badge, image_url=image_url, action=action, amount=amount, buttons=buttons,
-        tone=tone,
+        tone=tone, progress=progress,
     )
 
 
@@ -27,10 +28,10 @@ def form(id, fields, submit, *, cancel=None):
 
 
 def field(key, label, type="text", required=False, *, options=None, value=None, hint=None, placeholder=None,
-          visible_when=None):
+          visible_when=None, validation=None):
     return _with_optional(
         {"key": key, "label": label, "type": type, "required": required},
-        options=options, value=value, hint=hint, placeholder=placeholder, visible_when=visible_when,
+        options=options, value=value, hint=hint, placeholder=placeholder, visible_when=visible_when, **(validation or {}),
     )
 
 
