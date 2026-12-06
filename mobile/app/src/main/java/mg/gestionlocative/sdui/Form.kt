@@ -34,7 +34,7 @@ internal fun RenderForm(node: JsonObject, context: RenderContext, captures: Scre
     val endpoint = submit.string("endpoint") ?: return
     val method = submit.string("method")?.takeIf { it == "POST" || it == "PUT" } ?: return
     val fields = node.formFields()
-    val inputs = fields.inputFields()
+    val allInputs = fields.inputFields()
     val values = remember(endpoint) { mutableStateMapOf<String, String>() }
     val lists = remember(endpoint) { mutableStateMapOf<String, List<String>>() }
     val checks = remember(endpoint) { mutableStateMapOf<String, Set<JsonElement>>() }
@@ -43,7 +43,7 @@ internal fun RenderForm(node: JsonObject, context: RenderContext, captures: Scre
     var busy by remember(endpoint) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
-    val fieldKeys = inputs.mapNotNull { it.string("key") }.toSet()
+    val fieldKeys = allInputs.mapNotNull { it.string("key") }.toSet()
     val captureKeys = captures.fields.mapNotNull { it.string("key") }.toSet() - fieldKeys
 
     fun value(field: JsonObject) = values[field.string("key")] ?: field.string("value").orEmpty()
@@ -52,12 +52,15 @@ internal fun RenderForm(node: JsonObject, context: RenderContext, captures: Scre
 
     fun send() {
         if (busy) return
-        val attachments = captures.files.toMap().filterKeys { it in captureKeys } + files
+        val inputs = fields.visibleFormFields(values).inputFields()
+        val visibleKeys = inputs.mapNotNull { it.string("key") }.toSet()
+        val attachments = captures.files.toMap().filterKeys { it in captureKeys } +
+            files.filterKeys { it in visibleKeys }
         errors = inputs.mapNotNull { field ->
             val name = requireNotNull(field.string("key"))
             val raw = value(field)
             val missing = when (field.type()) {
-                in captureTypes -> name !in attachments
+                in captureTypes -> name !in attachments && field.string("image_url").isNullOrBlank()
                 "switch" -> false
                 "list" -> listValue(entries(field)).isEmpty()
                 "checklist" -> checklistValue(field.checkOptions(), checked(field)).isEmpty()
@@ -115,11 +118,11 @@ internal fun RenderForm(node: JsonObject, context: RenderContext, captures: Scre
     }
 
     @Composable
-    fun RenderInput(field: JsonObject) {
+    fun RenderInput(field: JsonObject, compact: Boolean = false) {
         val name = requireNotNull(field.string("key"))
         key(name) {
             if (field.type() in captureTypes) {
-                CaptureField(field, files[name], errors[name]) { file ->
+                CaptureField(field, context, files[name], errors[name], compact) { file ->
                     files.setAttachment(name, file)
                     errors = errors - name
                 }
@@ -142,19 +145,21 @@ internal fun RenderForm(node: JsonObject, context: RenderContext, captures: Scre
         }
     }
 
-    if (fields.isNotEmpty() || errors.isNotEmpty()) {
+    val visibleFields = fields.visibleFormFields(values)
+    if (visibleFields.isNotEmpty() || errors.isNotEmpty()) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(FieldGap)) {
-            fields.forEach { field ->
+            visibleFields.forEach { field ->
                 when (field.type()) {
                     "row" -> Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         field.rowFields().forEach { child ->
-                            Box(Modifier.weight(1f)) { RenderInput(child) }
+                            Box(Modifier.weight(1f)) { RenderInput(child, compact = true) }
                         }
                     }
                     "chips" -> Chips(field) { item ->
-                        fillChip(inputs, field, item, values)?.let { errors = errors - it }
+                        fillChip(visibleFields.inputFields(), field, item, values)?.let { errors = errors - it }
                     }
-                    else -> RenderInput(field)
+                    else -> if (field.string("key") != null) RenderInput(field)
+                    else RenderElement(field, context, captures)
                 }
             }
             errors.filterKeys { it !in fieldKeys && it !in captureKeys }.values.forEach { FieldMessage(it, null) }
@@ -261,6 +266,25 @@ private fun Input(field: JsonObject, value: String, error: String?, change: (Str
         } else {
             Text(label, style = MaterialTheme.typography.labelLarge)
             when (kind) {
+                "segmented" -> SingleChoiceSegmentedButtonRow(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                ) {
+                    val options = field.objects("options").filter { it.string("value") != null }.take(3)
+                    options.forEachIndexed { index, option ->
+                        val id = option.string("value").orEmpty()
+                        SegmentedButton(
+                            selected = value == id, onClick = { change(id) },
+                            shape = SegmentedButtonDefaults.itemShape(index, options.size),
+                            colors = SegmentedButtonDefaults.colors(
+                                activeContainerColor = MaterialTheme.colorScheme.surface,
+                                inactiveContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                activeBorderColor = if (error == null) FieldBorder else MaterialTheme.colorScheme.error,
+                                inactiveBorderColor = if (error == null) FieldBorder else MaterialTheme.colorScheme.error
+                            ),
+                            icon = {}
+                        ) { Text(option.string("label").orEmpty()) }
+                    }
+                }
                 "select" -> {
                     var expanded by remember { mutableStateOf(false) }
                     val options = field.objects("options")

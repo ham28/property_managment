@@ -24,6 +24,12 @@
   },
   "elements": [
     {
+      "type": "button",
+      "label": "Tableau de bord",
+      "variant": "primary",
+      "action": {"type": "navigate", "target": "/api/ui/tableau-de-bord"}
+    },
+    {
       "type": "list",
       "items": [
         {

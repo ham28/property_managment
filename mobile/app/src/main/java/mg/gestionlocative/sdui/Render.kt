@@ -2,16 +2,25 @@ package mg.gestionlocative.sdui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import kotlinx.serialization.json.JsonObject
 import mg.gestionlocative.core.Attachment
@@ -31,18 +40,6 @@ internal class RenderContext(
     val submit: suspend (Submission, Boolean) -> FormResult, val finish: (FormResult) -> Unit,
     val footer: ScreenFooter, val pinForms: Boolean, val viewportHeight: Dp
 )
-
-private fun JsonObject.children() = when (type()) {
-    "container" -> array("children").elements()
-    "list" -> objects("items").filter { it.type() == "card" }
-    else -> emptyList()
-}
-
-private fun List<JsonObject>.descendants(): List<JsonObject> = flatMap { listOf(it) + it.children().descendants() }
-
-internal fun List<JsonObject>.pinnedButtons() = descendants().filter {
-    it.type() == "button" && it.flag("pinned") && it.obj("action")?.action() != null
-}
 
 internal fun List<JsonObject>.formCount() = descendants().count { it.type() == "form" }
 
@@ -76,12 +73,22 @@ internal fun RenderButton(node: JsonObject, act: (Action?) -> Unit, modifier: Mo
 }
 
 @Composable
-private fun RenderElement(node: JsonObject, context: RenderContext, files: ScreenAttachments) {
+internal fun RenderElement(node: JsonObject, context: RenderContext, files: ScreenAttachments) {
     val type = MaterialTheme.typography
     when (node.type()) {
         "container" -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             RenderChildren(node.children(), context, files)
         }
+        "row" -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            node.children().take(2).forEach { child ->
+                Box(Modifier.weight(1f)) { RenderElement(child, context, files) }
+            }
+        }
+        "bar_chart" -> BarChart(node)
+        "stacked_bar" -> StackedBar(node)
+        "table" -> DataTable(node, context.act)
+        "filters" -> Filters(node, context.replace)
+        "sort" -> Sort(node, context.replace)
         "text" -> {
             val variant = node.string("variant")
             val style = when (variant) {
@@ -152,6 +159,10 @@ private fun RenderElement(node: JsonObject, context: RenderContext, files: Scree
                     node.string("subtitle")?.let { Text(it, style = type.bodyMedium, color = detailColor) }
                     node.string("amount")?.let { Text(it, style = AmountStyle) }
                     node.labels("lines").forEach { Text(it, style = type.bodyMedium, color = detailColor) }
+                    node.obj("progress")?.let { progress ->
+                        LinearProgressIndicator(progress = { progress.percent() / 100f },
+                            modifier = Modifier.fillMaxWidth().clip(CircleShape))
+                    }
                     node.obj("badge")?.let { badge ->
                         val (background, foreground) = badgeColors(badge.string("tone"))
                         Surface(color = background, contentColor = foreground, shape = CardShape) {
@@ -222,7 +233,7 @@ private fun RenderElement(node: JsonObject, context: RenderContext, files: Scree
         }
         "form" -> RenderForm(node, context, files)
         "signature_pad", "photo_picker" -> node.string("key")?.let { name ->
-            CaptureField(node, files.files[name], files.errors[name]) { attachment ->
+            CaptureField(node, context, files.files[name], files.errors[name]) { attachment ->
                 files.files.setAttachment(name, attachment)
                 files.errors.remove(name)
             }
@@ -237,15 +248,55 @@ private fun RenderElement(node: JsonObject, context: RenderContext, files: Scree
 @Composable
 private fun RemoteImage(context: RenderContext, path: String, alt: String?) {
     val android = LocalContext.current
-    val url = context.http.mediaUrl(path) ?: return
-    val request = remember(android, url, context.session) { context.http.imageRequest(android, url, context.session) }
+    val request = remember(android, path, context.session) { context.http.imageRequest(android, path, context.session) }
+        ?: return
+    var open by remember(path) { mutableStateOf(false) }
     AsyncImage(model = request, contentDescription = alt, imageLoader = context.http.images,
-        modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp), contentScale = ContentScale.Fit)
+        modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp).clickable(onClickLabel = "Agrandir l’image") { open = true },
+        contentScale = ContentScale.Fit)
+    if (open) Dialog(onDismissRequest = { open = false },
+        properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        var scale by remember { mutableFloatStateOf(1f) }
+        var offset by remember { mutableStateOf(Offset.Zero) }
+        val transform = rememberTransformableState { zoom, pan, _ ->
+            scale = (scale * zoom).coerceIn(1f, 5f)
+            offset = if (scale > 1f) offset + pan else Offset.Zero
+        }
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+                TextButton(onClick = { open = false }, modifier = Modifier.align(Alignment.End).heightIn(min = 48.dp)) {
+                    Text("Fermer")
+                }
+                Box(Modifier.fillMaxWidth().weight(1f).clipToBounds().transformable(transform),
+                    contentAlignment = Alignment.Center) {
+                    AsyncImage(request, alt, imageLoader = context.http.images, contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize().graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                            translationX = offset.x
+                            translationY = offset.y
+                        })
+                }
+            }
+        }
+    }
 }
 
 @Composable
-internal fun CaptureField(node: JsonObject, current: Attachment?, error: String?, change: (Attachment?) -> Unit) {
+internal fun CaptureField(
+    node: JsonObject, context: RenderContext, current: Attachment?, error: String?, compact: Boolean = false,
+    change: (Attachment?) -> Unit
+) {
     val label = node.string("label").orEmpty() + if (node.flag("required")) " *" else ""
-    if (node.type() == "photo_picker") PhotoPicker(label, current, change) else SignaturePad(label, current, change)
-    FieldMessage(error, node.string("hint"))
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (node.type() == "photo_picker") {
+            val android = LocalContext.current
+            val path = node.string("image_url")
+            val preview = remember(android, path, context.session) {
+                path?.let { context.http.imageRequest(android, it, context.session) }
+            }
+            PhotoPicker(label, current, compact, preview, context.http.images, change)
+        } else SignaturePad(label, current, change)
+        FieldMessage(error, node.string("hint"))
+    }
 }

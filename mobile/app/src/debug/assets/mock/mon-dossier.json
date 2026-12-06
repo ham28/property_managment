@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "screen": "mon_dossier",
+  "title": "Mon dossier",
+  "elements": [
+    {
+      "type": "text",
+      "value": "Carte d’identité (CIN)",
+      "variant": "label"
+    },
+    {
+      "type": "form",
+      "id": "dossier",
+      "fields": [
+        {
+          "type": "row",
+          "fields": [
+            {
+              "type": "photo_picker",
+              "key": "cin_recto",
+              "label": "Photo du recto",
+              "hint": "Prenez la photo bien à plat, sans reflet.",
+              "image_url": "/mock/cin-recto.png"
+            },
+            {
+              "type": "photo_picker",
+              "key": "cin_verso",
+              "label": "Photo du verso",
+              "hint": "Prenez la photo bien à plat, sans reflet."
+            }
+          ]
+        }
+      ],
+      "submit": {
+        "label": "Enregistrer mon dossier",
+        "endpoint": "/mock/dossier",
+        "method": "POST",
+        "offline_queue": false
+      }
+    },
+    {
+      "type": "text",
+      "value": "Garants",
+      "variant": "label"
+    },
+    {
+      "type": "card",
+      "title": "Jean Rabe · Père",
+      "lines": [
+        "034 00 000 03 · Antananarivo",
+        "CIN : 000000000001"
+      ]
+    },
+    {
+      "type": "button",
+      "label": "+ Ajouter un garant",
+      "variant": "secondary",
+      "action": {
+        "type": "navigate",
+        "target": "/api/ui/mon-dossier/garants/nouveau"
+      }
+    }
+  ],
+  "subtitle": "À compléter pour accéder à vos loyers",
+  "layout": "focused"
+}

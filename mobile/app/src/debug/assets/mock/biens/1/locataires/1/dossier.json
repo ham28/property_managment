@@ -1,0 +1,98 @@
+{
+  "schema_version": 1,
+  "screen": "dossier_locataire",
+  "title": "Dossier de Hery Rakoto",
+  "elements": [
+    {
+      "type": "text",
+      "value": "Carte d’identité (CIN)",
+      "variant": "label"
+    },
+    {
+      "type": "row",
+      "children": [
+        {
+          "type": "image",
+          "url": "/mock/cin-recto.png",
+          "alt": "CIN fictive, recto"
+        },
+        {
+          "type": "image",
+          "url": "/mock/cin-verso.png",
+          "alt": "CIN fictive, verso"
+        }
+      ]
+    },
+    {
+      "type": "text",
+      "value": "Garants",
+      "variant": "label"
+    },
+    {
+      "type": "card",
+      "title": "Jean Rabe · Père",
+      "lines": [
+        "034 00 000 03 · Antananarivo",
+        "CIN : 000000000001"
+      ],
+      "buttons": [
+        {
+          "type": "button",
+          "label": "Appeler",
+          "variant": "secondary",
+          "action": {
+            "type": "call",
+            "phone": "034 00 000 03"
+          }
+        }
+      ]
+    },
+    {
+      "type": "button",
+      "label": "Valider le dossier",
+      "variant": "primary",
+      "pinned": true,
+      "action": {
+        "type": "confirm",
+        "message": "Valider le dossier de Hery Rakoto ?",
+        "then": {
+          "type": "submit",
+          "endpoint": "/api/dossiers/1/valider",
+          "method": "POST"
+        }
+      }
+    },
+    {
+      "type": "button",
+      "label": "Refuser",
+      "variant": "danger_outline",
+      "action": {
+        "type": "navigate",
+        "target": "/api/ui/biens/1/locataires/1/dossier/refuser"
+      },
+      "pinned": true
+    }
+  ],
+  "navigation": {
+    "type": "tabs",
+    "active": "/api/ui/biens",
+    "items": [
+      {
+        "label": "Tableau de bord",
+        "icon": "chart",
+        "target": "/api/ui/tableau-de-bord"
+      },
+      {
+        "label": "Biens",
+        "icon": "home",
+        "target": "/api/ui/biens"
+      },
+      {
+        "label": "Compte",
+        "icon": "user",
+        "target": "/api/ui/compte"
+      }
+    ]
+  },
+  "subtitle": "Envoyé le 03/12 · à valider"
+}

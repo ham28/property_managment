@@ -1,0 +1,221 @@
+{
+  "schema_version": 1,
+  "screen": "tableau_de_bord",
+  "title": "Tableau de bord",
+  "elements": [
+    {
+      "type": "alert",
+      "title": "Un loyer en retard",
+      "text": "Consultez les échéances de vos locataires.",
+      "tone": "warning"
+    },
+    {
+      "type": "alert",
+      "title": "Dossier à examiner",
+      "text": "Hery Rakoto a envoyé son dossier.",
+      "tone": "neutral",
+      "action": {
+        "type": "navigate",
+        "target": "/api/ui/biens/1/locataires/1/dossier",
+        "label": "Voir le dossier"
+      }
+    },
+    {
+      "type": "card",
+      "title": "Loyers encaissés",
+      "amount": "1 950 000 Ar",
+      "lines": [
+        "3 échéances sur 5"
+      ],
+      "progress": {
+        "value": 60
+      }
+    },
+    {
+      "type": "bar_chart",
+      "title": "Taux d’encaissement",
+      "subtitle": "Six derniers mois",
+      "bars": [
+        {
+          "label": "Juil.",
+          "value": 100,
+          "tone": "success"
+        },
+        {
+          "label": "Août",
+          "value": 100,
+          "tone": "success"
+        },
+        {
+          "label": "Sept.",
+          "value": 80,
+          "tone": "warning"
+        },
+        {
+          "label": "Oct.",
+          "value": 100,
+          "tone": "success"
+        },
+        {
+          "label": "Nov.",
+          "value": 60,
+          "tone": "warning"
+        },
+        {
+          "label": "Déc.",
+          "value": 40,
+          "tone": "warning"
+        }
+      ]
+    },
+    {
+      "type": "stacked_bar",
+      "title": "État des loyers",
+      "segments": [
+        {
+          "label": "Payé",
+          "value": 3,
+          "tone": "success"
+        },
+        {
+          "label": "À valider",
+          "value": 1,
+          "tone": "warning"
+        },
+        {
+          "label": "En retard",
+          "value": 1,
+          "tone": "error"
+        },
+        {
+          "label": "À venir",
+          "value": 2,
+          "tone": "neutral"
+        }
+      ]
+    },
+    {
+      "type": "filters",
+      "options": [
+        {
+          "label": "Tous",
+          "target": "/api/ui/tableau-de-bord",
+          "selected": true
+        },
+        {
+          "label": "En retard",
+          "target": "/api/ui/tableau-de-bord/retards",
+          "selected": false
+        }
+      ]
+    },
+    {
+      "type": "sort",
+      "label": "Trier par nom",
+      "options": [
+        {
+          "label": "Priorité",
+          "target": "/api/ui/tableau-de-bord"
+        },
+        {
+          "label": "Nom",
+          "target": "/api/ui/tableau-de-bord/nom"
+        }
+      ]
+    },
+    {
+      "type": "card",
+      "title": "Andria Naly",
+      "subtitle": "Studio Analakely",
+      "badge": {
+        "label": "Payé",
+        "tone": "success"
+      }
+    },
+    {
+      "type": "card",
+      "title": "Hery Rakoto",
+      "subtitle": "Appartement Ambohimanarina",
+      "lines": [
+        "325 000 Ar · En retard"
+      ],
+      "badge": {
+        "label": "En retard",
+        "tone": "error"
+      },
+      "buttons": [
+        {
+          "type": "button",
+          "label": "Appeler",
+          "variant": "secondary",
+          "action": {
+            "type": "call",
+            "phone": "034 00 000 02"
+          }
+        },
+        {
+          "type": "button",
+          "label": "Envoyer un SMS",
+          "variant": "secondary",
+          "action": {
+            "type": "sms",
+            "phone": "034 00 000 02",
+            "text": "Bonjour Hery, avez-vous prévu le règlement du loyer ?"
+          }
+        }
+      ],
+      "action": {
+        "type": "navigate",
+        "target": "/api/ui/biens/1/locataires/1/dossier"
+      }
+    },
+    {
+      "type": "button",
+      "label": "Récapitulatif des loyers",
+      "variant": "secondary",
+      "action": {
+        "type": "navigate",
+        "target": "/api/ui/recapitulatif"
+      }
+    },
+    {
+      "type": "button",
+      "label": "Créer un contrat",
+      "variant": "secondary",
+      "action": {
+        "type": "navigate",
+        "target": "/api/ui/biens/1/contrat/nouveau"
+      }
+    },
+    {
+      "type": "button",
+      "label": "Tester le dossier locataire",
+      "variant": "secondary",
+      "action": {
+        "type": "navigate",
+        "target": "/api/ui/mon-dossier"
+      }
+    }
+  ],
+  "navigation": {
+    "type": "tabs",
+    "active": "/api/ui/tableau-de-bord",
+    "items": [
+      {
+        "label": "Tableau de bord",
+        "icon": "chart",
+        "target": "/api/ui/tableau-de-bord"
+      },
+      {
+        "label": "Biens",
+        "icon": "home",
+        "target": "/api/ui/biens"
+      },
+      {
+        "label": "Compte",
+        "icon": "user",
+        "target": "/api/ui/compte"
+      }
+    ]
+  }
+}

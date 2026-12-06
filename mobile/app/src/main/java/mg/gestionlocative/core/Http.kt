@@ -57,14 +57,19 @@ internal class Http(private val context: Context) {
 
     fun mediaUrl(path: String): HttpUrl? = base.resolve(path)
 
-    fun imageRequest(context: Context, url: HttpUrl, session: String?): ImageRequest =
-        ImageRequest.Builder(context).data(url.toString()).apply {
+    fun imageRequest(context: Context, path: String, session: String?): ImageRequest? {
+        if (BuildConfig.MOCK && path.startsWith("/mock/") && path.substringAfterLast('/').matches(Regex("[a-z0-9-]+\\.png"))) {
+            return ImageRequest.Builder(context).data("file:///android_asset/mock/${path.substringAfterLast('/')}").build()
+        }
+        val url = mediaUrl(path) ?: return null
+        return ImageRequest.Builder(context).data(url.toString()).apply {
             if (session != null && sameOrigin(url)) {
                 addHeader("Authorization", "Token $session")
                 diskCachePolicy(CachePolicy.DISABLED)
                 memoryCachePolicy(CachePolicy.DISABLED)
             }
         }.build()
+    }
 
     private fun sameOrigin(url: HttpUrl) = url.scheme == base.scheme && url.host == base.host && url.port == base.port
 

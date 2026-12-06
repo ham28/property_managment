@@ -1,0 +1,112 @@
+{
+  "schema_version": 1,
+  "screen": "recapitulatif",
+  "title": "Récapitulatif des loyers",
+  "elements": [
+    {
+      "type": "table",
+      "columns": [
+        "Locataire",
+        "Juil.",
+        "Août",
+        "Sept.",
+        "Oct.",
+        "Nov.",
+        "Déc."
+      ],
+      "rows": [
+        {
+          "title": "Hery Rakoto",
+          "subtitle": "Appartement Ambohimanarina",
+          "action": {
+            "type": "navigate",
+            "target": "/api/ui/biens/1/locataires/1/dossier"
+          },
+          "cells": [
+            {
+              "symbol": "paid"
+            },
+            {
+              "symbol": "paid"
+            },
+            {
+              "symbol": "paid"
+            },
+            {
+              "symbol": "pending"
+            },
+            {
+              "symbol": "late"
+            },
+            {
+              "symbol": "none"
+            }
+          ]
+        },
+        {
+          "title": "Andria Naly",
+          "subtitle": "Studio Analakely",
+          "cells": [
+            {
+              "symbol": "paid"
+            },
+            {
+              "symbol": "paid"
+            },
+            {
+              "symbol": "paid"
+            },
+            {
+              "symbol": "paid"
+            },
+            {
+              "symbol": "pending"
+            },
+            {
+              "symbol": "none"
+            }
+          ]
+        }
+      ],
+      "legend": [
+        {
+          "symbol": "paid",
+          "label": "Payé"
+        },
+        {
+          "symbol": "pending",
+          "label": "À valider"
+        },
+        {
+          "symbol": "late",
+          "label": "En retard"
+        },
+        {
+          "symbol": "none",
+          "label": "Sans échéance"
+        }
+      ]
+    }
+  ],
+  "navigation": {
+    "type": "tabs",
+    "active": "/api/ui/tableau-de-bord",
+    "items": [
+      {
+        "label": "Tableau de bord",
+        "icon": "chart",
+        "target": "/api/ui/tableau-de-bord"
+      },
+      {
+        "label": "Biens",
+        "icon": "home",
+        "target": "/api/ui/biens"
+      },
+      {
+        "label": "Compte",
+        "icon": "user",
+        "target": "/api/ui/compte"
+      }
+    ]
+  }
+}

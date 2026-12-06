@@ -1,6 +1,7 @@
 package mg.gestionlocative.sdui
 
 import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -79,6 +80,19 @@ internal fun Application(http: Http, wake: Int) {
             is Action.Share -> {
                 val intent = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, action.text)
                 activity.startActivity(Intent.createChooser(intent, "Partager"))
+            }
+            is Action.Call, is Action.Sms -> {
+                val intent = when (action) {
+                    is Action.Call -> Intent(Intent.ACTION_DIAL, Uri.parse(contactUri(action.phone)))
+                    is Action.Sms -> Intent(Intent.ACTION_SENDTO, Uri.parse(contactUri(action.phone, action.text)))
+                        .putExtra("sms_body", action.text)
+                    else -> error("Action de contact inconnue.")
+                }
+                try {
+                    activity.startActivity(intent)
+                } catch (_: android.content.ActivityNotFoundException) {
+                    scope.launch { snack.showSnackbar("Aucune application ne peut ouvrir cette action.") }
+                }
             }
             null -> Unit
         }
@@ -185,7 +199,7 @@ internal fun Application(http: Http, wake: Int) {
     val keyboardOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val tabs = current?.takeUnless { it.focused || keyboardOpen }?.tabs.orEmpty()
         .filter { it.string("target") != null }
-    val pinned = remember(elements) { elements.pinnedButtons() }
+    val pinned = remember(elements) { elements.pinnedRows() }
     val pinForms = remember(elements) { elements.formCount() == 1 }
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -199,7 +213,11 @@ internal fun Application(http: Http, wake: Int) {
                                 Modifier.fillMaxWidth().padding(horizontal = ScreenMargin, vertical = 8.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                pinned.forEach { RenderButton(it, ::action) }
+                                pinned.forEach { buttons ->
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        buttons.forEach { RenderButton(it, ::action, Modifier.weight(1f)) }
+                                    }
+                                }
                                 footer.forms.values.forEach { it() }
                             }
                         }

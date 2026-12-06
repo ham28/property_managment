@@ -105,6 +105,75 @@ private fun cardActions() {
     check(card.obj("action")?.action() == Action.Navigate("/api/ui/biens/1"))
 }
 
+private fun versionFifteen() {
+    val screen = parseScreen("""{
+      "schema_version":1,"elements":[
+        {"type":"bar_chart","bars":[{"label":"Mars","value":80,"tone":"success"}]},
+        {"type":"stacked_bar","segments":[{"label":"Payé","value":3,"tone":"success"}]},
+        {"type":"table","columns":["Mars"],"rows":[{"title":"Hery","cells":[{"symbol":"paid"}]}],
+         "legend":[{"symbol":"paid","label":"Payé"},{"symbol":"late","label":"En retard"}]},
+        {"type":"filters","options":[{"label":"Tous","target":"/api/ui/home","selected":true}]},
+        {"type":"sort","options":[{"label":"Nom","target":"/api/ui/home"}]},
+        {"type":"card","progress":{"value":60}},
+        {"type":"row","children":[{"type":"image","url":"/api/dossiers/1/cin/recto"}]},
+        {"type":"form","fields":[
+          {"type":"segmented","key":"duration","value":"fixed","options":[{"value":"fixed"},{"value":"open"}]},
+          {"type":"date","key":"end_date","value":"2027-01-01","required":true,
+           "visible_when":{"key":"duration","equals":"fixed"}},
+          {"type":"row","visible_when":{"key":"duration","equals":"open"},"fields":[
+            {"type":"select","key":"months","value":2,"options":[{"value":2}]},
+            {"type":"photo_picker","key":"photo","visible_when":{"key":"months","equals":2}}]},
+          {"type":"text","value":"Renouvellement","visible_when":{"key":"duration","equals":"open"}}]},
+        {"type":"inconnu"}]}""")
+    check(screen.elements.map { it.type() } ==
+        listOf("bar_chart", "stacked_bar", "table", "filters", "sort", "card", "row", "form"))
+    check(screen.elements[0].objects("bars").single().string("value") == "80")
+    check(screen.elements[1].objects("segments").single().string("label") == "Payé")
+    check(screen.elements[2].tableLegend() == listOf(TableMark.PAID to "Payé", TableMark.LATE to "En retard"))
+    check(listOf("paid", "pending", "late", "none", "inconnu").map { tableMark(it).symbol } ==
+        listOf("✓", "…", "!", "–", "–"))
+    check(screen.elements[3].objects("options").single().flag("selected"))
+    check(screen.elements[4].objects("options").single().string("target") == "/api/ui/home")
+    check(screen.elements[5].obj("progress")?.string("value") == "60")
+    check(screen.elements[6].children().single().type() == "image")
+    val fields = screen.elements.last().formFields()
+    val fixed = fields.visibleFormFields(emptyMap())
+    check(fixed.inputFields().map { it.string("key") } == listOf("duration", "end_date"))
+    check(fixed.first().type() == "segmented")
+    check(fixed.last().obj("visible_when")?.string("equals") == "fixed")
+    val open = fields.visibleFormFields(mapOf("duration" to "open", "end_date" to "2028-01-01"))
+    check(open.last().string("value") == "Renouvellement")
+    check(open.inputFields().map { it.string("key") } == listOf("duration", "months", "photo"))
+    val payload = buildJsonObject {
+        open.inputFields().filter { it.type() !in captureTypes }.forEach { field ->
+            put(requireNotNull(field.string("key")), field.inputValue(field.string("value").orEmpty()))
+        }
+    }
+    check(!payload.containsKey("end_date") && payload["months"] == JsonPrimitive(2))
+    check(fields.visibleFormFields(mapOf("duration" to "open", "months" to "1")).inputFields()
+        .none { it.string("key") == "photo" })
+}
+
+private fun contactAndPinned() {
+    val action = Json.parseToJsonElement("""{"type":"call","phone":"034 00 000 02"}""").jsonObject.action()
+    check(action == Action.Call("034 00 000 02"))
+    check(contactUri("034 00 000 02") == "tel:0340000002")
+    val sms = Json.parseToJsonElement("""{"type":"sms","phone":"+261 34 00 000 02","text":"À payer & bientôt ?"}""")
+        .jsonObject.action() as Action.Sms
+    check(contactUri(sms.phone, sms.text) == "smsto:+261340000002?body=%C3%80%20payer%20%26%20bient%C3%B4t%20%3F")
+    check(contactUri("034?body=x") == null)
+    val screen = parseScreen("""{"schema_version":1,"elements":[
+      {"type":"button","label":"Valider","pinned":true,"action":{"type":"confirm","message":"Valider ?",
+       "then":{"type":"submit","method":"POST","endpoint":"/api/dossiers/1/valider"}}},
+      {"type":"button","label":"Refuser","pinned":true,"action":{"type":"navigate","target":"/api/ui/refuser"}},
+      {"type":"text","value":"Séparation"},
+      {"type":"button","label":"Fermer","pinned":true,"action":{"type":"back"}}]}""")
+    val rows = screen.elements.pinnedRows()
+    check(rows.map { row -> row.map { it.string("label") } } == listOf(listOf("Valider", "Refuser"), listOf("Fermer")))
+    check(rows[0][0].obj("action")?.action() is Action.Confirm)
+    check(rows[0][1].obj("action")?.action() == Action.Navigate("/api/ui/refuser"))
+}
+
 private fun money() {
     check(formatMoney("650000") == "650 000")
     check(formatMoney("-1234567") == "-1 234 567" && formatMoney("") == "")
@@ -226,6 +295,7 @@ fun main() {
     val tests = listOf("Parseur" to ::parser, "SDUI v1.1 et puces" to ::versionEleven,
         "SDUI v1.2 et listes" to ::versionTwelve, "SDUI v1.3 et checklist" to ::versionThirteen,
         "Actions de carte et confirmation" to ::cardActions, "Aperçu photo" to ::photoPreview,
+        "SDUI v1.5 et champs conditionnels" to ::versionFifteen, "Contact et boutons fixés" to ::contactAndPinned,
         "Montants" to ::money, "Onglet actif" to ::activeTabs, "Déconnexion" to ::logout,
         "Erreurs de formulaire" to ::formErrors, "Cache ETag" to ::etag, "File hors ligne" to ::queue)
     tests.forEach { (name, run) ->

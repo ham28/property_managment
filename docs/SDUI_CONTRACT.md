@@ -68,3 +68,19 @@ Navigation : items[].badge = {"label":"2","tone":"error"} = pastille sur l'ongle
 ## Ajouts v1.4
 
 Les boutons `card.buttons` occupent une seule rangée à largeurs égales dans la carte. Une carte avec `action` affiche un chevron. `button.variant: danger_outline` utilise un contour et un libellé de couleur danger. L'action `submit {endpoint, method: POST}` envoie un objet JSON vide et traite la réponse comme celle d'un formulaire. Si elle est placée dans `confirm.then`, elle est exécutée après validation du dialogue.
+
+## Ajouts v1.5
+
+Éléments :
+- bar_chart {title, subtitle?, bars:[{label, value (0-100), tone: success|warning|error|neutral}]} : barres verticales, valeur en % au-dessus de chaque barre.
+- stacked_bar {title, segments:[{label, value, tone}]} : une barre proportionnelle + légende « label valeur · … ».
+- table {columns:[texte], rows:[{title, subtitle?, cells:[{symbol: paid|pending|late|none}], action?}], legend:[{symbol,label}]} : une pastille par case (✓ paid, … pending, ! late, – none), ligne touchable.
+- filters {options:[{label,target,selected}]} : puces de filtre ; toucher une puce remplace l'écran par target.
+- sort {label, options:[{label,target,selected}]} : menu de tri ; choisir remplace l'écran par target.
+- card.progress {value 0-100} : barre de progression dans la carte.
+Champs (form.fields) : segmented {key,label,options:[{value,label}],value} ; visible_when {"key":"<champ>","equals":"<valeur>"} sur n'importe quel champ ou élément de formulaire (masqué et non envoyé quand la condition est fausse) ; photo_picker utilisable dans une row (version compacte avec aperçu).
+Actions : call {phone} (ouvre le numéroteur), sms {phone, text} (ouvre les SMS avec le texte prérempli).
+Boutons : deux boutons pinned consécutifs forment une rangée fixée en bas, de largeur égale.
+Image : image {url} avec jeton ; toucher ouvre l'image en plein écran avec zoom.
+Une rangée d’images dans le contenu utilise row {children:[image, image]}. Un photo_picker peut fournir image_url pour l’aperçu de la photo enregistrée, à charger avec le jeton du serveur.
+Icône : + chart.

@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "screen": "garant",
+  "title": "Ajouter un garant",
+  "elements": [
+    {
+      "type": "form",
+      "id": "garant",
+      "fields": [
+        {
+          "type": "text",
+          "key": "full_name",
+          "label": "Nom complet",
+          "required": true
+        },
+        {
+          "type": "select",
+          "key": "relation",
+          "label": "Relation avec le locataire",
+          "value": "father",
+          "options": [
+            {
+              "value": "father",
+              "label": "Père"
+            },
+            {
+              "value": "other",
+              "label": "Autre"
+            }
+          ]
+        },
+        {
+          "type": "text",
+          "key": "relation_other",
+          "label": "Précisez la relation",
+          "required": true,
+          "visible_when": {
+            "key": "relation",
+            "equals": "other"
+          }
+        }
+      ],
+      "submit": {
+        "label": "Ajouter ce garant",
+        "endpoint": "/mock/garant",
+        "method": "POST",
+        "offline_queue": false
+      },
+      "cancel": {
+        "label": "Annuler"
+      }
+    }
+  ],
+  "layout": "focused"
+}

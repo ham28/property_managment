@@ -1,0 +1,131 @@
+{
+  "schema_version": 1,
+  "screen": "bail_creation",
+  "title": "Créer le contrat",
+  "elements": [
+    {
+      "type": "form",
+      "id": "contrat",
+      "fields": [
+        {
+          "type": "date",
+          "key": "start_date",
+          "label": "Début du contrat",
+          "required": true
+        },
+        {
+          "type": "segmented",
+          "key": "duration",
+          "label": "Durée du contrat",
+          "value": "fixed",
+          "required": true,
+          "options": [
+            {
+              "value": "fixed",
+              "label": "Date de fin précise"
+            },
+            {
+              "value": "open",
+              "label": "Durée indéterminée"
+            }
+          ]
+        },
+        {
+          "type": "date",
+          "key": "end_date",
+          "label": "Fin du contrat",
+          "required": true,
+          "visible_when": {
+            "key": "duration",
+            "equals": "fixed"
+          }
+        },
+        {
+          "type": "select",
+          "key": "notice_months",
+          "label": "Préavis pour mettre fin au contrat",
+          "value": 1,
+          "required": true,
+          "visible_when": {
+            "key": "duration",
+            "equals": "open"
+          },
+          "options": [
+            {
+              "value": 1,
+              "label": "1 mois"
+            },
+            {
+              "value": 2,
+              "label": "2 mois"
+            },
+            {
+              "value": 3,
+              "label": "3 mois"
+            },
+            {
+              "value": 4,
+              "label": "4 mois"
+            },
+            {
+              "value": 5,
+              "label": "5 mois"
+            },
+            {
+              "value": 6,
+              "label": "6 mois"
+            }
+          ]
+        },
+        {
+          "type": "textarea",
+          "key": "end_conditions",
+          "label": "Conditions de fin (facultatif)",
+          "visible_when": {
+            "key": "duration",
+            "equals": "open"
+          }
+        },
+        {
+          "type": "text",
+          "variant": "caption",
+          "value": "Le préavis sera indiqué dans le contrat.",
+          "visible_when": {
+            "key": "duration",
+            "equals": "open"
+          }
+        }
+      ],
+      "submit": {
+        "label": "Continuer",
+        "endpoint": "/mock/contrat",
+        "method": "POST",
+        "offline_queue": false
+      },
+      "cancel": {
+        "label": "Annuler"
+      }
+    }
+  ],
+  "navigation": {
+    "type": "tabs",
+    "active": "/api/ui/biens",
+    "items": [
+      {
+        "label": "Tableau de bord",
+        "icon": "chart",
+        "target": "/api/ui/tableau-de-bord"
+      },
+      {
+        "label": "Biens",
+        "icon": "home",
+        "target": "/api/ui/biens"
+      },
+      {
+        "label": "Compte",
+        "icon": "user",
+        "target": "/api/ui/compte"
+      }
+    ]
+  }
+}

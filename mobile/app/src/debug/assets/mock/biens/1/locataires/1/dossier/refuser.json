@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "screen": "dossier_refus",
+  "title": "Refuser le dossier",
+  "elements": [
+    {
+      "type": "form",
+      "id": "refus",
+      "fields": [
+        {
+          "type": "textarea",
+          "key": "reason",
+          "label": "Motif",
+          "required": true
+        },
+        {
+          "type": "chips",
+          "fills": "reason",
+          "items": [
+            "Photo illisible",
+            "Informations incomplètes",
+            "CIN non conforme"
+          ]
+        }
+      ],
+      "submit": {
+        "label": "Refuser le dossier",
+        "endpoint": "/mock/refus",
+        "method": "POST",
+        "offline_queue": false
+      },
+      "cancel": {
+        "label": "Annuler"
+      }
+    }
+  ],
+  "navigation": {
+    "type": "tabs",
+    "active": "/api/ui/biens",
+    "items": [
+      {
+        "label": "Tableau de bord",
+        "icon": "chart",
+        "target": "/api/ui/tableau-de-bord"
+      },
+      {
+        "label": "Biens",
+        "icon": "home",
+        "target": "/api/ui/biens"
+      },
+      {
+        "label": "Compte",
+        "icon": "user",
+        "target": "/api/ui/compte"
+      }
+    ]
+  },
+  "subtitle": "Hery Rakoto"
+}

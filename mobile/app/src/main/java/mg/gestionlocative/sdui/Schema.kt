@@ -1,5 +1,6 @@
 package mg.gestionlocative.sdui
 
+import java.net.URLEncoder
 import kotlinx.serialization.json.*
 
 internal fun JsonObject.string(key: String) = (this[key] as? JsonPrimitive)?.contentOrNull
@@ -11,7 +12,8 @@ internal fun JsonObject.type() = string("type")
 
 private val elementTypes = setOf(
     "container", "text", "button", "card", "list", "image", "divider", "progress", "menu",
-    "form", "signature_pad", "photo_picker", "pdf_viewer", "steps", "switcher", "link", "alert"
+    "form", "signature_pad", "photo_picker", "pdf_viewer", "steps", "switcher", "link", "alert",
+    "bar_chart", "stacked_bar", "table", "filters", "sort", "row"
 )
 
 internal fun List<JsonElement>.elements() = filterIsInstance<JsonObject>().filter { it.type() in elementTypes }
@@ -24,6 +26,8 @@ internal sealed interface Action {
     data class Confirm(val message: String, val then: Action) : Action
     data class Submit(val endpoint: String) : Action
     data class Share(val text: String) : Action
+    data class Call(val phone: String) : Action
+    data class Sms(val phone: String, val text: String) : Action
     data object Logout : Action
 }
 
@@ -33,6 +37,8 @@ internal fun JsonObject.action(): Action? = when (type()) {
     "refresh" -> Action.Refresh
     "open_pdf" -> string("url")?.let(Action::OpenPdf)
     "share" -> string("text")?.let(Action::Share)
+    "call" -> string("phone")?.takeIf { contactUri(it) != null }?.let(Action::Call)
+    "sms" -> string("phone")?.takeIf { contactUri(it) != null }?.let { Action.Sms(it, string("text").orEmpty()) }
     "logout" -> Action.Logout
     "submit" -> string("endpoint")?.takeIf {
         it.startsWith("/api/") && string("method") == "POST"
@@ -43,6 +49,49 @@ internal fun JsonObject.action(): Action? = when (type()) {
         if (then != null && message != null) Action.Confirm(message, then) else null
     }
     else -> null
+}
+
+internal fun contactUri(phone: String, message: String? = null): String? {
+    val number = phone.filterNot { it.isWhitespace() || it in "().-" }
+    if (!number.removePrefix("+").let { it.isNotEmpty() && it.all { digit -> digit in '0'..'9' } }) return null
+    if (message == null) return "tel:$number"
+    val body = URLEncoder.encode(message, "UTF-8").replace("+", "%20")
+    return "smsto:$number?body=$body"
+}
+
+internal fun JsonObject.children() = when (type()) {
+    "container", "row" -> array("children").elements()
+    "list" -> objects("items").filter { it.type() == "card" }
+    else -> emptyList()
+}
+
+internal fun List<JsonObject>.descendants(): List<JsonObject> = flatMap { listOf(it) + it.children().descendants() }
+
+internal fun List<JsonObject>.pinnedRows(): List<List<JsonObject>> = buildList {
+    val run = mutableListOf<JsonObject>()
+    for (node in descendants()) {
+        if (node.type() == "button" && node.flag("pinned") && node.obj("action")?.action() != null) {
+            run.add(node)
+        } else {
+            addAll(run.chunked(2))
+            run.clear()
+        }
+    }
+    addAll(run.chunked(2))
+}
+
+internal enum class TableMark(val symbol: String, val tone: String, val label: String) {
+    PAID("✓", "success", "Payé"),
+    PENDING("…", "warning", "À valider"),
+    LATE("!", "error", "En retard"),
+    NONE("–", "neutral", "Sans échéance"),
+}
+
+internal fun tableMark(value: String?) = TableMark.entries.firstOrNull { it.name.equals(value, true) }
+    ?: TableMark.NONE
+
+internal fun JsonObject.tableLegend() = objects("legend").mapNotNull { item ->
+    item.string("label")?.let { tableMark(item.string("symbol")) to it }
 }
 
 internal fun Action.Confirm.resolve(accepted: Boolean) = then.takeIf { accepted }
@@ -78,14 +127,15 @@ internal fun parseScreen(body: String): Screen {
 
 internal val captureTypes = setOf("photo_picker", "signature_pad")
 private val inputTypes = captureTypes + setOf(
-    "text", "number", "money", "date", "select", "textarea", "phone", "password", "switch", "list", "checklist"
+    "text", "number", "money", "date", "select", "textarea", "phone", "password", "switch", "list", "checklist",
+    "segmented"
 )
 
 internal fun JsonObject.formFields() = objects("fields").filter {
     when (it.type()) {
         "row" -> it.objects("fields").any { child -> child.isInput() }
         "chips" -> !it.string("fills").isNullOrBlank()
-        else -> it.isInput()
+        else -> it.isInput() || (it.type() in elementTypes && it.type() !in captureTypes && it.type() != "form")
     }
 }
 
@@ -93,6 +143,35 @@ private fun JsonObject.isInput() = type() in inputTypes && !string("key").isNull
 internal fun JsonObject.rowFields() = objects("fields").filter { it.isInput() }.take(2)
 internal fun List<JsonObject>.inputFields() = flatMap {
     if (it.type() == "row") it.rowFields() else listOf(it).filter { child -> child.isInput() }
+}
+
+internal fun JsonObject.visibleWhen(value: (String) -> String?): Boolean {
+    val condition = obj("visible_when") ?: return true
+    val key = condition.string("key") ?: return false
+    val expected = condition.string("equals") ?: return false
+    return value(key) == expected
+}
+
+internal fun List<JsonObject>.visibleFormFields(values: Map<String, String>): List<JsonObject> {
+    val inputs = inputFields().associateBy { it.string("key") }
+    val parents = filter { it.type() == "row" }.flatMap { row ->
+        row.rowFields().map { it.string("key") to row }
+    }.toMap()
+    fun visible(node: JsonObject, chain: Set<String>): Boolean = node.visibleWhen { key ->
+        val field = inputs[key]
+        if (field == null || key in chain || !visible(field, chain + key) ||
+            parents[key]?.let { !visible(it, chain + key) } == true) null
+        else values[key] ?: field.string("value")
+    }
+    fun filterNodes(nodes: List<JsonObject>): List<JsonObject> = nodes.mapNotNull { node ->
+        if (!visible(node, emptySet())) null
+        else if (node.type() == "row" || node.type() == "container") {
+            val key = if (node.type() == "row") "fields" else "children"
+            val children = filterNodes(if (key == "fields") node.rowFields() else node.children())
+            if (children.isEmpty()) null else JsonObject(node + (key to JsonArray(children)))
+        } else node
+    }
+    return filterNodes(this)
 }
 
 internal fun JsonObject.labels(key: String) = array(key)
@@ -119,7 +198,7 @@ internal fun JsonObject.inputValue(raw: String): JsonElement = when (type()) {
     "switch" -> JsonPrimitive(raw == "true")
     "money" -> parseMoney(raw)?.let(::JsonPrimitive) ?: JsonNull
     "number" -> raw.toBigDecimalOrNull()?.let(::JsonPrimitive) ?: JsonNull
-    "select" -> objects("options").firstOrNull { it.string("value") == raw }?.get("value") ?: JsonPrimitive(raw)
+    "select", "segmented" -> objects("options").firstOrNull { it.string("value") == raw }?.get("value") ?: JsonPrimitive(raw)
     else -> JsonPrimitive(raw)
 }
 
