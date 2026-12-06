@@ -8,6 +8,7 @@ from rest_framework.decorators import api_view, authentication_classes, permissi
 from rest_framework.exceptions import NotAuthenticated
 
 from payments.workflow import navigation_badge
+from organizations.dossier import EDITABLE, dossier_screen, tenant_profile
 
 from .registry import resolve_screen
 
@@ -32,7 +33,10 @@ def ui_screen(request, path):
     if path not in PUBLIC_SCREENS and not request.user.is_authenticated:
         raise NotAuthenticated("Un jeton d’authentification est requis.")
 
-    payload = match.func(request, **match.kwargs)
+    profile = (tenant_profile(request.user) if request.user.is_authenticated
+               and path != "mon-dossier" and not path.startswith("mon-dossier/") else None)
+    payload = (dossier_screen(request) if profile and profile.status in EDITABLE
+               else match.func(request, **match.kwargs))
     for tab in (payload.get("navigation") or {}).get("items", []):
         if badge := navigation_badge(request.user, tab["target"]):
             tab["badge"] = badge

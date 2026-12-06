@@ -26,10 +26,11 @@ def form(id, fields, submit, *, cancel=None):
     return _with_optional({"type": "form", "id": id, "fields": fields, "submit": submit}, cancel=cancel)
 
 
-def field(key, label, type="text", required=False, *, options=None, value=None, hint=None, placeholder=None):
+def field(key, label, type="text", required=False, *, options=None, value=None, hint=None, placeholder=None,
+          visible_when=None):
     return _with_optional(
         {"key": key, "label": label, "type": type, "required": required},
-        options=options, value=value, hint=hint, placeholder=placeholder,
+        options=options, value=value, hint=hint, placeholder=placeholder, visible_when=visible_when,
     )
 
 

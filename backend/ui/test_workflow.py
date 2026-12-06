@@ -12,7 +12,7 @@ from rest_framework.test import APIClient
 from accounts.models import Account
 from leases.models import Lease
 from leases.snapshot import capture_contract
-from organizations.models import Organization, OrganizationMembership
+from organizations.models import Organization, OrganizationMembership, TenantProfile
 from payments.models import Payment, PaymentEvent, RentDue
 from properties.models import Property, PropertyItem
 from ui.format import date_fr, mois_annee
@@ -45,6 +45,7 @@ class WorkflowTests(TestCase):
                 organization=organization, account=tenant, role=OrganizationMembership.Role.TENANT,
                 invited_name=tenant.full_name, invited_phone=tenant.phone, joined_at=now(),
             )
+            TenantProfile.objects.create(membership=membership, status=TenantProfile.Status.VALIDATED)
             item = Property.objects.create(organization=organization, name=f"Maison {tenant.full_name}",
                 kind=Property.Kind.HOUSE, address="Antananarivo", rent_amount=500, due_day=5)
             lease = Lease.objects.create(property=item, tenant=membership, landlord=organization.owner,
@@ -415,7 +416,8 @@ class WorkflowTests(TestCase):
         tenant = self.tenant_api.get(tenant_path).json()
         self.assertEqual(owner["navigation"]["active"], "/api/ui/biens")
         self.assertEqual(tenant["navigation"]["active"], "/api/ui/mon-loyer")
-        contract, progress, heading, *dues = owner["elements"]
+        contract, progress, heading, *dues, dossier = owner["elements"]
+        self.assertEqual(dossier["title"], "Dossier")
         self.assertEqual(contract["buttons"][0]["action"]["target"], f"/api/ui/baux/{self.lease.pk}/apercu")
         self.assertEqual(heading["value"], "Loyers")
         self.assertEqual(progress, {"type": "progress", "value": 20, "label": "1 mois payés sur 5"})

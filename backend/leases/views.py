@@ -1,19 +1,23 @@
+from datetime import timedelta
 from hashlib import file_digest
 from io import BytesIO
 from ipaddress import ip_address
 
+from django import forms
 from django.db import transaction
 from django.http import FileResponse, Http404, JsonResponse
 from django.shortcuts import get_object_or_404
-from django.utils.timezone import now
+from django.utils.timezone import localdate, now
 from rest_framework.exceptions import PermissionDenied
 
-from organizations.access import owned_property
+from organizations.access import owned_leases, owned_property
 from properties.inventory import lock_inventory
 from ui.workflow import endpoint, form_errors, invalid, success
+from ui.format import date_fr
 
 from .access import draft_lease, eligible_tenants, party_lease, party_leases, party_role
 from .forms import LeaseForm, SignatureForm
+from .lifecycle import SIGNED, add_months, can_renew, refresh_lease_status
 from .models import Lease
 from .pdf import lease_pdf
 from .services import SignatureRejected, add_signature
@@ -56,7 +60,7 @@ def send(request, lease_id):
     lease = draft_lease(request.user, lease_id)
     if not eligible_tenants(lease.property).filter(pk=lease.tenant_id).exists():
         return invalid({"tenant": "Choisissez un locataire inscrit pour ce bien."})
-    if lease.end_date < lease.start_date:
+    if lease.end_date and lease.end_date <= lease.start_date:
         return invalid({"end_date": "La date de fin ne peut pas précéder la date de début."})
     with transaction.atomic():
         lock_inventory(lease.property_id)
@@ -98,7 +102,7 @@ def sign(request, lease_id):
 
 
 def current_document(lease):
-    if lease.status not in {Lease.Status.ACTIVE, Lease.Status.ENDED}:
+    if lease.status not in SIGNED:
         raise Http404("PDF indisponible.")
     return get_object_or_404(lease.leasedocument_set, version=lease.version)
 
@@ -125,6 +129,7 @@ def preview(request, lease_id):
     if lease is None:
         get_object_or_404(Lease.objects.only("pk"), pk=lease_id)
         raise PermissionDenied("Vous n’avez pas accès à ce contrat.")
+    refresh_lease_status(lease, localdate())
     if lease.status not in {Lease.Status.DRAFT, Lease.Status.PENDING_SIGNATURE}:
         return signed_pdf(lease)
     content = lease_pdf(lease, (), now(), preview=True)
@@ -144,3 +149,68 @@ def verify(request, lease_id):
     response = JsonResponse({"valid": actual == document.sha256, "sha256": document.sha256, "actual_sha256": actual})
     response["Cache-Control"] = "private, no-store"
     return response
+
+
+class NoticeForm(forms.Form):
+    departure_date = forms.DateField()
+    reason = forms.CharField(required=False)
+
+
+@endpoint("POST")
+@transaction.atomic
+def give_notice(request, lease_id):
+    lease = party_lease(request.user, lease_id)
+    if lease.status != Lease.Status.ACTIVE:
+        raise locked()
+    form = NoticeForm(request.data)
+    if not form.is_valid():
+        return form_errors(form)
+    departure = form.cleaned_data["departure_date"]
+    earliest = add_months(localdate(), lease.notice_months)
+    if departure < earliest:
+        return invalid({"departure_date": f"Au plus tôt le {date_fr(earliest)}."})
+    if lease.end_date and departure > lease.end_date:
+        return invalid({"departure_date": f"Au plus tard le {date_fr(lease.end_date)}."})
+    if not Lease.objects.filter(pk=lease.pk, status=Lease.Status.ACTIVE).update(
+        status=Lease.Status.NOTICE, termination_date=departure, terminated_by=request.user,
+        termination_requested_at=now(), termination_reason=form.cleaned_data["reason"],
+    ):
+        raise locked()
+    lease.rentdue_set.filter(due_date__gt=departure, payments__isnull=True).delete()
+    target = (f"biens/{lease.property_id}/locataires/{lease.tenant_id}"
+              if lease.landlord_id == request.user.pk else "mon-contrat")
+    return success("Congé enregistré.", target)
+
+
+@endpoint("POST")
+@transaction.atomic
+def renew(request, lease_id):
+    lease = get_object_or_404(owned_leases(request.user).filter(landlord=request.user), pk=lease_id)
+    lock_inventory(lease.property_id)
+    today = localdate()
+    refresh_lease_status(lease, today)
+    if not can_renew(lease, today):
+        raise locked()
+    if lease.property.archived_at:
+        raise Http404
+    draft = lease.renewals.exclude(status=Lease.Status.CANCELLED).first()
+    if draft and draft.status != Lease.Status.DRAFT:
+        raise locked()
+    if not draft:
+        start = lease.end_date + timedelta(days=1)
+        draft = lease.renewals.create(
+            property=lease.property, tenant=lease.tenant, landlord=lease.landlord, start_date=start,
+            end_date=start + (lease.end_date - lease.start_date), rent_amount=lease.rent_amount,
+            deposit_amount=lease.deposit_amount, due_day=lease.due_day, notice_months=lease.notice_months,
+            end_conditions=lease.end_conditions, terms_text=lease.terms_text,
+        )
+    return success("Brouillon de renouvellement créé.", f"baux/{draft.pk}/modifier")
+
+
+@endpoint("POST")
+def finish(request, lease_id):
+    lease = get_object_or_404(owned_leases(request.user).filter(landlord=request.user), pk=lease_id)
+    refresh_lease_status(lease, localdate())
+    if not Lease.objects.filter(pk=lease.pk, status=Lease.Status.EXPIRED).update(status=Lease.Status.ENDED):
+        raise locked()
+    return success("Contrat terminé.", next_action={"type": "refresh"})

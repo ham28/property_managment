@@ -5,6 +5,7 @@ from django.shortcuts import get_object_or_404
 from rest_framework.exceptions import PermissionDenied
 
 from leases.models import Lease
+from leases.lifecycle import SIGNED
 from properties.models import Property
 
 from .models import Organization, OrganizationMembership
@@ -71,7 +72,7 @@ def tenant_leases(account):
         tenant__joined_at__isnull=False, tenant__removed_at__isnull=True,
         tenant__organization_id=F("property__organization_id"),
         property__organization__deleted_at__isnull=True,
-        status__in=[Lease.Status.ACTIVE, Lease.Status.ENDED],
+        status__in=SIGNED,
     )
 
 

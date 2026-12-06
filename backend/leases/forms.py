@@ -20,15 +20,19 @@ class LeaseForm(forms.ModelForm):
     rent_amount = MoneyField(min_value=0)
     deposit_amount = MoneyField(min_value=0)
     clauses = ClauseListField(required=False)
+    duration = forms.ChoiceField(choices=(("fixed", "Date de fin précise"), ("open", "Durée indéterminée")),
+                                required=False)
 
     class Meta:
         model = Lease
-        fields = ("tenant", "start_date", "end_date", "rent_amount", "deposit_amount", "due_day", "terms_text")
+        fields = ("tenant", "start_date", "end_date", "rent_amount", "deposit_amount", "due_day", "terms_text",
+                  "notice_months", "end_conditions")
 
     def __init__(self, data, *, instance):
         super().__init__(data, instance=instance)
         self.fields.pop("terms_text")
         self.fields["tenant"].queryset = eligible_tenants(instance.property)
+        self.fields["notice_months"].required = False
 
     def clean(self):
         data = super().clean()
@@ -39,8 +43,16 @@ class LeaseForm(forms.ModelForm):
                 clauses = clause_lines(legacy)
             data["terms_text"] = "\n".join(clauses)
         start, end = data.get("start_date"), data.get("end_date")
-        if start and end and end < start:
-            self.add_error("end_date", "La date de fin ne peut pas précéder la date de début.")
+        duration = data.pop("duration", "")
+        if duration == "open":
+            data["end_date"] = None
+            data["notice_months"] = data.get("notice_months") or 1
+        else:
+            if not end and "end_date" not in self.errors:
+                self.add_error("end_date", "Indiquez la date de fin du contrat.")
+            elif start and end and end <= start:
+                self.add_error("end_date", "La date de fin doit suivre la date de début.")
+            data.update(notice_months=1, end_conditions="")
         return data
 
 

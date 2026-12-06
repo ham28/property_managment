@@ -9,6 +9,8 @@ class Lease(models.Model):
         DRAFT = "draft", "Brouillon"
         PENDING_SIGNATURE = "pending_signature", "En attente de signature"
         ACTIVE = "active", "Actif"
+        NOTICE = "notice", "Préavis en cours"
+        EXPIRED = "expired", "Échu"
         ENDED = "ended", "Terminé"
         CANCELLED = "cancelled", "Annulé"
 
@@ -16,7 +18,15 @@ class Lease(models.Model):
     tenant = models.ForeignKey("organizations.OrganizationMembership", models.PROTECT, verbose_name="locataire")
     landlord = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, verbose_name="bailleur")
     start_date = models.DateField("date de début")
-    end_date = models.DateField("date de fin")
+    end_date = models.DateField("date de fin", null=True, blank=True)
+    notice_months = models.PositiveSmallIntegerField(default=1, validators=[MinValueValidator(1), MaxValueValidator(12)])
+    end_conditions = models.TextField(blank=True, default="")
+    termination_date = models.DateField(null=True, blank=True)
+    termination_requested_at = models.DateTimeField(null=True, blank=True)
+    terminated_by = models.ForeignKey(settings.AUTH_USER_MODEL, models.SET_NULL, null=True, blank=True,
+                                      related_name="+")
+    termination_reason = models.TextField(blank=True, default="")
+    renewed_from = models.ForeignKey("self", models.SET_NULL, null=True, blank=True, related_name="renewals")
     rent_amount = models.PositiveIntegerField("loyer")
     deposit_amount = models.PositiveIntegerField("dépôt de garantie")
     due_day = models.PositiveSmallIntegerField("jour d’échéance", validators=[MinValueValidator(1), MaxValueValidator(28)])

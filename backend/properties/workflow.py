@@ -2,19 +2,22 @@ from django import forms
 from django.db import transaction
 from django.http import Http404
 from django.shortcuts import get_object_or_404
-from django.utils.timezone import localdate
+from django.utils.timezone import localdate, now
 
 from leases.models import Lease
+from leases.lifecycle import LIVE, can_renew, current_contract, lease_alert, lease_period, refresh_lease_statuses, status_badge
+from leases.screens import ending_actions
 from organizations.access import (
     active_tenants, get_or_create_default_organization, is_tenant, owned_organization, owned_organizations, owned_property,
 )
+from organizations.dossier import dossier_card
 from payments.services import RentDueState, rent_due_state
-from payments.workflow import due_history, lease_period
+from payments.workflow import due_history
 from ui.elements import card, field, list_, row, text
 from ui.format import montant
 from ui.inputs import MoneyField, days
 from ui.registry import screen
-from ui.workflow import endpoint, form_errors, image_file, link, navigate, page, photo, submission, success
+from ui.workflow import command_button, endpoint, form_errors, image_file, invalid, link, navigate, page, photo, submission, success
 
 from .inventory import inventory_locked, lock_inventory, require_editable_inventory
 from .models import Property, PropertyItem
@@ -46,15 +49,16 @@ def properties_screen(request):
 
 
 def current_lease(item):
-    leases = item.lease_set.exclude(status__in=[Lease.Status.ENDED, Lease.Status.CANCELLED])
-    return (leases.filter(status=Lease.Status.ACTIVE).first()
-            or leases.order_by("-created_at", "-pk").first())
+    leases = item.lease_set.all()
+    refresh_lease_statuses(leases, localdate())
+    return current_contract(leases.exclude(status__in=[Lease.Status.ENDED, Lease.Status.EXPIRED, Lease.Status.CANCELLED]),
+                            pending_first=True)
 
 
 def property_card(item):
     lease = current_lease(item)
-    tenant = lease.tenant if lease else None
-    rent = lease.rent_amount if lease else item.rent_amount
+    tenant = lease.tenant if lease and lease.status in LIVE else None
+    rent = lease.rent_amount if tenant else item.rent_amount
     badge = None
     if lease and lease.status == Lease.Status.ACTIVE:
         today = localdate()
@@ -76,6 +80,7 @@ def property_card(item):
 @screen("biens/<int:property_id>")
 def property_screen(request, property_id):
     item = owned_property(request.user, property_id)
+    lease = current_lease(item)
     locked = inventory_locked(item)
     inventory = [
         card(entry.label, subtitle=entry.description,
@@ -84,8 +89,7 @@ def property_screen(request, property_id):
         for entry in item.propertyitem_set.order_by("created_at", "pk")
     ]
     root = f"biens/{item.pk}"
-    lease = current_lease(item)
-    ongoing = set(item.lease_set.filter(status__in=[Lease.Status.PENDING_SIGNATURE, Lease.Status.ACTIVE])
+    ongoing = set(item.lease_set.filter(status__in=LIVE)
                   .values_list("tenant_id", flat=True))
     tenants = active_tenants(item.organization_id).select_related("account").order_by("account__full_name", "pk")
     return page("bien", item.name, [
@@ -101,6 +105,8 @@ def property_screen(request, property_id):
         *([text(lease.get_status_display()), link("Voir le contrat", f"baux/{lease.pk}")] if lease else
           [link("Créer le contrat", f"{root}/contrat/nouveau")]),
         link("Modifier le bien", f"{root}/modifier", "secondary"),
+        command_button("Supprimer le bien", f"{root}/archiver", "danger_outline",
+                       message=f"Supprimer {item.name} ? Le bien sera retiré de la liste, son historique est conservé."),
     ], subtitle=item.address)
 
 
@@ -109,21 +115,43 @@ def property_tenant_screen(request, property_id, membership_id):
     if is_tenant(request.user):
         raise Http404
     item = owned_property(request.user, property_id)
-    tenant = get_object_or_404(active_tenants(item.organization_id).select_related("account"), pk=membership_id)
-    leases = item.lease_set.filter(tenant=tenant).order_by("-created_at", "-pk")
-    lease = (leases.filter(status=Lease.Status.ACTIVE).first()
-             or leases.filter(status=Lease.Status.PENDING_SIGNATURE).first() or leases.first())
+    tenant = get_object_or_404(active_tenants(item.organization_id).select_related("account", "profile"), pk=membership_id)
+    today = localdate()
+    leases = item.lease_set.filter(tenant=tenant)
+    refresh_lease_statuses(leases, today)
+    lease = current_contract(leases.exclude(status=Lease.Status.DRAFT, renewed_from__isnull=False), pending_first=True)
     if lease:
         elements = [
-            card("Contrat", lines=[lease.get_status_display(), lease_period(lease).capitalize()],
+            card("Contrat", lines=[lease_period(lease).capitalize()], badge=status_badge(lease),
                  amount=montant(lease.rent_amount),
-                 buttons=[link("Voir le contrat", f"baux/{lease.pk}/apercu", "secondary")]),
+                 buttons=[link("Voir le contrat", f"baux/{lease.pk}/apercu", "secondary"), *ending_actions(lease, today)]),
             *due_history(lease, heading=True),
         ]
+        if banner := lease_alert(lease, today):
+            if can_renew(lease, today):
+                action = command_button("Renouveler le contrat", f"baux/{lease.pk}/renouveler")
+                banner["action"] = {**action["action"], "label": action["label"]}
+            elements.append(banner)
     else:
         elements = [text("Aucun contrat pour ce locataire."),
                     link("Créer le contrat", f"biens/{item.pk}/contrat/nouveau")]
+    root = f"biens/{item.pk}/locataires/{tenant.pk}"
+    if dossier := dossier_card(getattr(tenant, "profile", None), root):
+        elements.append(dossier)
     return page("fiche_locataire", tenant.account.full_name, elements, subtitle=item.name, active="biens")
+
+
+@endpoint("POST")
+@transaction.atomic
+def archive_property(request, property_id):
+    item = owned_property(request.user, property_id)
+    lock_inventory(item.pk)
+    if inventory_locked(item):
+        message = "Terminez d'abord le contrat."
+        return invalid({"__all__": message}, message=message)
+    item.archived_at = now()
+    item.save(update_fields=["archived_at"])
+    return success("Bien supprimé.", "biens")
 
 
 def property_fields(item=None):

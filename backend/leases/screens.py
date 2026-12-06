@@ -1,16 +1,16 @@
-from datetime import date
-
+from django.utils.timezone import localdate
 from rest_framework.exceptions import PermissionDenied
 
 from organizations.access import is_tenant, owned_property
-from ui.elements import card, field, list_, list_field, pdf_viewer, progress, row, text
+from ui.elements import alert, card, field, list_, list_field, pdf_viewer, progress, row, text
 from ui.format import date_fr, montant
 from ui.inputs import days
 from ui.registry import screen
-from ui.workflow import link, page, submission
+from ui.workflow import command_button, link, page, submission
 
 from .access import draft_lease, eligible_tenants, party_lease, party_leases, party_role
 from .contract import TITLE, contract_blocks, contract_subtitle
+from .lifecycle import SIGNED, add_months, can_renew, current_contract, lease_alert, lease_period, refresh_lease_statuses, status_badge
 from .models import Lease, LeaseSignature
 from .snapshot import clause_lines, contract_data
 from .views import check_signature, current_document
@@ -19,12 +19,23 @@ from .views import check_signature, current_document
 def lease_fields(property, lease=None):
     options = [{"value": member.pk, "label": member.account.full_name}
                for member in eligible_tenants(property).select_related("account").order_by("invited_name", "pk")]
+    fixed, open_ = ({"key": "duration", "equals": value} for value in ("fixed", "open"))
     return [
         field("tenant", "Locataire", "select", True,
               value=lease.tenant_id if lease else options[0]["value"] if len(options) == 1 else None,
               options=options),
-        row(field("start_date", "Début", "date", True, value=lease.start_date.isoformat() if lease else None),
-            field("end_date", "Fin", "date", True, value=lease.end_date.isoformat() if lease else None)),
+        field("start_date", "Début du contrat", "date", True, value=lease.start_date.isoformat() if lease else None),
+        field("duration", "Durée du contrat", "segmented", True, value="open" if lease and not lease.end_date else "fixed",
+              options=[{"value": "fixed", "label": "Date de fin précise"},
+                       {"value": "open", "label": "Durée indéterminée"}]),
+        field("end_date", "Fin du contrat", "date", True, visible_when=fixed,
+              value=lease.end_date.isoformat() if lease and lease.end_date else None),
+        field("notice_months", "Préavis pour mettre fin au contrat", "select", True, visible_when=open_,
+              value=lease.notice_months if lease else 1, hint="Délai à respecter par le locataire et le propriétaire.",
+              options=[{"value": n, "label": f"{n} mois"} for n in range(1, 7)]),
+        field("end_conditions", "Conditions de fin (facultatif)", "textarea", visible_when=open_,
+              value=lease.end_conditions if lease else None,
+              placeholder="Ex. Le propriétaire peut reprendre le logement pour y habiter."),
         row(field("rent_amount", "Loyer (Ar)", "money", True, value=lease.rent_amount if lease else property.rent_amount),
             field("deposit_amount", "Caution (Ar)", "money", True, value=lease.deposit_amount if lease else property.rent_amount)),
         field("due_day", "Jour de paiement", "select", True,
@@ -64,9 +75,20 @@ def contract_elements(lease):
 
 def summary(lease):
     data = contract_data(lease)
-    start, end = (date_fr(date.fromisoformat(data[key])) for key in ("start_date", "end_date"))
-    return card(data["property"]["name"], subtitle=lease.get_status_display(),
-                lines=[f"{montant(data['rent_amount'])} par mois", f"Du {start} au {end}"])
+    return card(data["property"]["name"], badge=status_badge(lease),
+                lines=[f"{montant(data['rent_amount'])} par mois", lease_period(lease).capitalize()])
+
+
+def ending_actions(lease, today):
+    root = f"baux/{lease.pk}"
+    actions = []
+    if lease.status == Lease.Status.ACTIVE:
+        actions.append(link("Donner congé", f"{root}/conge", "danger_outline"))
+    if can_renew(lease, today):
+        actions.append(command_button("Renouveler le contrat", f"{root}/renouveler"))
+    if lease.status == Lease.Status.EXPIRED:
+        actions.append(command_button("Terminer le contrat", f"{root}/terminer", "secondary"))
+    return actions
 
 
 def signature_link(lease, user):
@@ -95,11 +117,18 @@ def lease_actions(lease, user):
 def tenant_contract(request):
     if not is_tenant(request.user):
         raise PermissionDenied("Cet écran est réservé aux locataires.")
-    leases = party_leases(request.user).exclude(status=Lease.Status.ENDED)
-    lease = leases.filter(status=Lease.Status.ACTIVE).first() or leases.order_by("-created_at", "-pk").first()
+    today = localdate()
+    leases = party_leases(request.user)
+    refresh_lease_statuses(leases, today)
+    lease = current_contract(leases)
     elements = [summary(lease), *lease_actions(lease, request.user)] if lease else [
         list_([], "Aucun contrat pour le moment."),
     ]
+    if lease:
+        if banner := lease_alert(lease, today):
+            elements.insert(0, banner)
+        if lease.status == Lease.Status.ACTIVE:
+            elements.append(link("Donner congé", f"baux/{lease.pk}/conge", "danger_outline"))
     return page("mon_contrat", "Mon contrat", elements, tenant=True, active="mon-contrat")
 
 
@@ -111,7 +140,7 @@ def detail_screen(request, lease_id):
                 *lease_actions(lease, request.user)]
     if lease.status == Lease.Status.DRAFT:
         elements.append(link("Modifier le contrat", f"{root}/modifier", "secondary"))
-    elif lease.status in {Lease.Status.ACTIVE, Lease.Status.ENDED}:
+    elif lease.status in SIGNED:
         elements.append(link("Historique des paiements", f"{root}/historique", "secondary"))
     return contract_page(request, "bail", "Détail du contrat", elements)
 
@@ -119,6 +148,28 @@ def detail_screen(request, lease_id):
 def contract_page(request, name, title, elements, **options):
     tenant = is_tenant(request.user)
     return page(name, title, elements, tenant=tenant, active="mon-contrat" if tenant else "biens", **options)
+
+
+@screen("baux/<int:lease_id>/conge")
+def notice_screen(request, lease_id):
+    lease = party_lease(request.user, lease_id)
+    if lease.status != Lease.Status.ACTIVE:
+        raise PermissionDenied("Ce bail est verrouillé.")
+    tenant = party_role(lease, request.user) == LeaseSignature.Role.TENANT
+    earliest = add_months(localdate(), lease.notice_months)
+    subject = "Votre propriétaire sera prévenu" if tenant else "Le locataire sera prévenu"
+    return contract_page(request, "conge", "Donner congé", [
+        alert(f"Préavis : {lease.notice_months} mois",
+              "Les loyers restent dus " + ("jusqu'à votre départ." if tenant else "jusqu'au départ du locataire."),
+              tone="warning"),
+        text(f"{subject} tout de suite. La date de votre demande est enregistrée comme preuve."),
+        submission("conge", [
+            field("departure_date", "Date de départ", "date", True, value=earliest.isoformat(),
+                  hint=f"Au plus tôt le {date_fr(earliest)}"),
+            field("reason", "Motif (facultatif)", "textarea", placeholder="Ex. Déménagement pour le travail"),
+        ], f"baux/{lease.pk}/conge", label="Envoyer mon congé" if tenant else "Envoyer le congé",
+            tone="danger", cancel=True),
+    ], subtitle=lease.property.name)
 
 
 def preview_element(lease, *, exportable=True):

@@ -1,0 +1,184 @@
+from datetime import timedelta
+from functools import partial
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from django.test import TestCase
+from django.utils.timezone import localdate, now
+from reportlab.platypus import SimpleDocTemplate
+
+from accounts.models import Account
+from leases.articles import build_articles
+from leases.lifecycle import add_months
+from leases.models import Lease
+from leases.tests import png
+from organizations.models import Organization, OrganizationMembership, TenantProfile
+from payments.models import Payment
+from payments.services import ensure_rent_dues
+from properties.models import Property
+from ui.test_workflow import client_for
+
+
+class ContractAndDossierTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.owner = Account.objects.create_user("0390000001", "Bailleur")
+        cls.tenant = Account.objects.create_user("0390000002", "Locataire")
+        cls.other_owner = Account.objects.create_user("0390000003", "Autre propriétaire")
+        cls.other_tenant = Account.objects.create_user("0390000004", "Autre locataire")
+        space = Organization.objects.create(name="Espace", owner=cls.owner)
+        cls.home = Property.objects.create(organization=space, name="Maison témoin", kind=Property.Kind.HOUSE,
+                                           address="Antananarivo", rent_amount=500, due_day=15)
+        cls.member = OrganizationMembership.objects.create(
+            organization=space, role=OrganizationMembership.Role.TENANT, account=cls.tenant,
+            joined_at=now(), invited_name=cls.tenant.full_name, invited_phone=cls.tenant.phone,
+        )
+        cls.profile = TenantProfile.objects.create(membership=cls.member)
+
+    def setUp(self):
+        directory = self.enterContext(TemporaryDirectory())
+        self.enterContext(self.settings(MEDIA_ROOT=Path(directory) / "media"))
+        self.owner_api, self.tenant_api = map(client_for, (self.owner, self.tenant))
+        self.today = localdate()
+        self.contract_url = f"/api/properties/{self.home.pk}/leases"
+        self.fiche = f"/api/ui/biens/{self.home.pk}/locataires/{self.member.pk}"
+
+    def test_dossier_validation_cycle_and_private_photos(self):
+        guarantors = "/api/mon-dossier/garants"
+        dossier = "/api/mon-dossier"
+        review = f"/api/dossiers/{self.member.pk}"
+        photo_url = f"{review}/cin/recto"
+        response = self.tenant_api.get("/api/ui/mon-loyer")
+        self.assertEqual((response.json()["screen"], response.json()["layout"]), ("mon_dossier", "focused"))
+        response = self.tenant_api.post(dossier, {}, format="multipart")
+        self.assertEqual(set(response.json()["errors"]), {"cin_recto", "cin_verso", "garants"})
+        body = {"full_name": "Jean Rabe", "phone": "034 00 000 00", "address": "Antananarivo",
+                "cin_number": "0123", "relation": "other"}
+        response = self.tenant_api.post(guarantors, body, format="json")
+        self.assertEqual(set(response.json()["errors"]), {"cin_number", "relation_other"})
+        body.update(cin_number="012 345 678 901", relation_other="Collègue")
+        self.assertEqual(self.tenant_api.post(guarantors, body, format="json").status_code, 200)
+        guarantor = self.profile.guarantors.get()
+        self.assertEqual(guarantor.cin_number, "012345678901")
+        self.assertEqual(self.tenant_api.put(f"{guarantors}/{guarantor.pk}", body, format="json").status_code, 200)
+        self.assertEqual(self.tenant_api.post(dossier, {"cin_recto": png(), "cin_verso": png()},
+                                              format="multipart").status_code, 200)
+        self.profile.refresh_from_db()
+        self.assertEqual(self.profile.status, TenantProfile.Status.PENDING)
+        with self.assertRaises(ValueError):
+            _ = self.profile.cin_recto.url
+        self.assertEqual(self.tenant_api.get("/api/ui/mon-loyer").json()["elements"][0]["title"],
+                         "Dossier en attente de validation")
+        self.assertEqual(self.tenant_api.delete(f"{guarantors}/{guarantor.pk}").status_code, 403)
+        self.assertEqual(self.owner_api.get(f"{self.fiche}/dossier").status_code, 200)
+        for client in (self.owner_api, self.tenant_api):
+            response = client.get(photo_url)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response["Content-Type"], "image/png")
+            self.assertEqual(response["Cache-Control"], "private, no-store")
+            response.close()
+        for account in (self.other_owner, self.other_tenant):
+            self.assertEqual(client_for(account).get(photo_url).status_code, 404)
+        self.assertEqual(self.owner_api.post(f"{review}/refuser", {"reason": "Photo illisible"},
+                                            format="json").status_code, 200)
+        self.assertContains(self.tenant_api.get("/api/ui/compte"), "Photo illisible")
+        self.assertEqual(self.tenant_api.post(dossier, {}, format="multipart").status_code, 200)
+        self.assertEqual(self.owner_api.post(f"{review}/valider", {}, format="json").status_code, 200)
+        self.profile.refresh_from_db()
+        self.assertEqual(self.profile.status, TenantProfile.Status.VALIDATED)
+        self.assertEqual(self.profile.decided_by, self.owner)
+        self.assertEqual(self.tenant_api.get("/api/ui/compte").json()["screen"], "compte")
+
+    def make_lease(self, *, open_=False, end=None):
+        payload = {"tenant": self.member.pk, "start_date": self.today.replace(day=1).isoformat(),
+                   "rent_amount": 500, "deposit_amount": 250, "due_day": 15, "clauses": ["Clause de test"]}
+        if open_:
+            payload.update(duration="open", notice_months=2, end_conditions="Reprise du logement")
+        else:
+            payload.update(duration="fixed", end_date=(end or add_months(self.today, 4)).isoformat())
+        response = self.owner_api.post(self.contract_url, payload, format="json")
+        self.assertEqual(response.status_code, 200, response.content)
+        return Lease.objects.latest("pk")
+
+    def activate(self, lease):
+        root = f"/api/leases/{lease.pk}"
+        self.assertEqual(self.owner_api.post(f"{root}/send", {}).status_code, 200)
+        for client in (self.owner_api, self.tenant_api):
+            response = client.post(f"{root}/sign", {"signature": png()}, format="multipart")
+            self.assertEqual(response.status_code, 200, response.content)
+        lease.refresh_from_db()
+        self.assertEqual(lease.status, Lease.Status.ACTIVE)
+
+    def test_open_contract_pdf_and_notice(self):
+        lease = self.make_lease(open_=True)
+        with patch("leases.pdf.SimpleDocTemplate", new=partial(SimpleDocTemplate, pageCompression=0)):
+            self.activate(lease)
+        self.assertIsNone(lease.end_date)
+        self.assertEqual(lease.contract_snapshot["duration"], "open")
+        self.assertEqual(lease.contract_snapshot["notice_months"], 2)
+        self.assertIn("durée indéterminée", build_articles(lease)[1][1])
+        self.assertIn("Conditions de fin fixées par le bailleur : Reprise du logement.", build_articles(lease)[8][1])
+        with lease.leasedocument_set.get().pdf.open() as file:
+            content = file.read()
+        self.assertIn(rb"dur\351e ind\351termin\351e", content)
+        self.assertIn(rb"pr\351avis \351crit de 2 mois", content)
+        self.assertEqual(lease.rentdue_set.count(), 13)
+        ensure_rent_dues(lease, self.today)
+        self.assertEqual(lease.rentdue_set.count(), 13)
+        self.profile.status = TenantProfile.Status.VALIDATED
+        self.profile.save()
+        departure = add_months(self.today, 2)
+        root = f"/api/baux/{lease.pk}/conge"
+        result = self.tenant_api.post(root, {"departure_date": self.today.isoformat()}, format="json")
+        self.assertIn("Au plus tôt le", result.json()["errors"]["departure_date"])
+        preserved = lease.rentdue_set.order_by("due_date").last()
+        Payment.objects.create(rent_due=preserved, amount=preserved.amount, declared_by=self.tenant, method="Espèces")
+        result = self.tenant_api.post(root, {"departure_date": departure.isoformat(), "reason": "Déménagement"},
+                                      format="json")
+        self.assertEqual(result.status_code, 200, result.content)
+        lease.refresh_from_db()
+        self.assertEqual(lease.status, Lease.Status.NOTICE)
+        self.assertEqual(lease.terminated_by, self.tenant)
+        ensure_rent_dues(lease, self.today)
+        self.assertEqual(list(lease.rentdue_set.filter(due_date__gt=departure)), [preserved])
+        for path in ("/api/ui/mon-contrat", "/api/ui/mon-loyer"):
+            self.assertEqual(self.tenant_api.get(path).json()["elements"][0]["title"], "Congé donné")
+        self.assertIn("Congé donné", [node.get("title") for node in self.owner_api.get(self.fiche).json()["elements"]])
+        with patch("leases.screens.localdate", return_value=departure):
+            contract = self.tenant_api.get("/api/ui/mon-contrat").json()["elements"][0]
+            self.assertEqual(contract["badge"]["label"], "Terminé")
+        lease.refresh_from_db()
+        self.assertEqual(lease.status, Lease.Status.ENDED)
+
+    def test_fixed_contract_renewal_expiry_finish_and_archive(self):
+        incomplete = self.owner_api.post(self.contract_url, {
+            "tenant": self.member.pk, "start_date": self.today.isoformat(),
+            "rent_amount": 500, "deposit_amount": 250, "due_day": 15,
+        }, format="json")
+        self.assertIn("end_date", incomplete.json()["errors"])
+        end = self.today + timedelta(days=5)
+        lease = self.make_lease(end=end)
+        self.activate(lease)
+        archive = f"/api/biens/{self.home.pk}/archiver"
+        self.assertContains(self.owner_api.post(archive, {}), "Terminez d'abord le contrat.", status_code=400)
+        root = f"/api/baux/{lease.pk}"
+        self.assertContains(self.owner_api.get(self.fiche), "Renouveler le contrat")
+        self.assertEqual(self.owner_api.post(f"{root}/renouveler", {}).status_code, 200)
+        draft = lease.renewals.get()
+        self.assertEqual(draft.start_date, end + timedelta(days=1))
+        self.assertEqual(draft.end_date - draft.start_date, lease.end_date - lease.start_date)
+        self.assertEqual((draft.rent_amount, draft.deposit_amount, draft.terms_text), (500, 250, "Clause de test"))
+        with patch("properties.workflow.localdate", return_value=end):
+            self.assertIn("Contrat échu", [node.get("title") for node in self.owner_api.get(self.fiche).json()["elements"]])
+        lease.refresh_from_db()
+        self.assertEqual(lease.status, Lease.Status.EXPIRED)
+        self.activate(draft)
+        lease.refresh_from_db()
+        self.assertEqual(lease.status, Lease.Status.ENDED)
+        with patch("leases.views.localdate", return_value=draft.end_date):
+            self.assertEqual(self.owner_api.post(f"/api/baux/{draft.pk}/terminer", {}).status_code, 200)
+        self.assertEqual(self.owner_api.post(archive, {}).status_code, 200)
+        self.assertEqual(self.owner_api.get(f"/api/ui/biens/{self.home.pk}").status_code, 404)
+        self.assertNotContains(self.owner_api.get("/api/ui/biens"), self.home.name)
+        self.assertEqual(self.owner_api.get(f"/api/ui/baux/{lease.pk}/historique").status_code, 200)

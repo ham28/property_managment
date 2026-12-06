@@ -10,7 +10,7 @@ from ui.registry import screen
 from ui.workflow import endpoint, form_errors, invalid, page, submission, success
 
 from .access import TENANT_GROUP, owned_organization, owned_property, require_owner
-from .models import Organization, OrganizationMembership
+from .models import Organization, OrganizationMembership, TenantProfile
 
 
 class OrganizationForm(forms.ModelForm):
@@ -70,6 +70,7 @@ def create_tenant(request, organization_id):
                                       account__isnull=True, joined_at__isnull=True,
                                       removed_at__isnull=True).update(**identity):
                 memberships.create(role=OrganizationMembership.Role.TENANT, invited_phone=account.phone, **identity)
+            TenantProfile.objects.create(membership=memberships.get(account=account, removed_at__isnull=True))
             group, _ = Group.objects.get_or_create(name=TENANT_GROUP)
             account.groups.add(group)
     except IntegrityError:

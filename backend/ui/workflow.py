@@ -18,6 +18,13 @@ def link(label, path, variant="primary", *, pinned=None):
     return button(label, navigate(path), variant, pinned=pinned)
 
 
+def command_button(label, path, variant="primary", *, message=None, pinned=None):
+    action = {"type": "submit", "endpoint": f"/api/{path}", "method": "POST"}
+    if message:
+        action = {"type": "confirm", "message": message, "then": action}
+    return button(label, action, variant, pinned=pinned)
+
+
 def submission(name, fields, endpoint, *, label="Enregistrer", method="POST", offline=False, cancel=False, tone=None):
     submit = {
         "label": label, "endpoint": f"/api/{endpoint}", "method": method, "offline_queue": offline,
@@ -47,8 +54,8 @@ def page(name, title, elements, *, tenant=False, active=None, subtitle=None, lay
     ]} if layout != "focused" else None, subtitle=subtitle, layout=layout)
 
 
-def invalid(errors):
-    return JsonResponse({"ok": False, "message": "Vérifiez le formulaire.", "errors": errors}, status=400)
+def invalid(errors, *, message="Vérifiez le formulaire."):
+    return JsonResponse({"ok": False, "message": message, "errors": errors}, status=400)
 
 
 def form_errors(bound_form):
@@ -76,14 +83,15 @@ def image_file(image):
 
 
 def endpoint(method, *, public=False):
+    methods = (method,) if isinstance(method, str) else method
     def decorate(handler):
-        @api_view([method])
+        @api_view(methods)
         @authentication_classes([] if public else [TokenAuthentication])
         @permission_classes([AllowAny if public else IsAuthenticated])
         @wraps(handler)
         def view(request, *args, **kwargs):
             try:
-                if method in {"POST", "PUT"} and not isinstance(request.data, Mapping):
+                if request.method in {"POST", "PUT"} and not isinstance(request.data, Mapping):
                     return invalid({"__all__": "Le corps de la demande doit être un objet."})
                 return handler(request, *args, **kwargs)
             except ParseError:

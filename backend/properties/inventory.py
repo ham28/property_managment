@@ -1,6 +1,8 @@
 from django.core.exceptions import PermissionDenied
 from django.db.models import F
+from django.utils.timezone import localdate
 
+from leases.lifecycle import LIVE, refresh_lease_statuses
 from leases.models import Lease
 
 from .models import Property
@@ -14,7 +16,9 @@ def lock_inventory(property_id):
 
 
 def inventory_locked(property):
-    return property.lease_set.filter(status__in=[Lease.Status.PENDING_SIGNATURE, Lease.Status.ACTIVE]).exists()
+    leases = property.lease_set.all()
+    refresh_lease_statuses(leases, localdate())
+    return leases.filter(status__in=[Lease.Status.PENDING_SIGNATURE, *LIVE]).exists()
 
 
 def require_editable_inventory(property):

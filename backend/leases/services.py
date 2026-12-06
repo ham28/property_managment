@@ -42,6 +42,8 @@ def add_signature(lease, signer, role, image, ip):
                 written.append(document.pdf)
                 document.save()
                 pending.update(status=Lease.Status.ACTIVE, activated_at=timestamp)
+                if lease.renewed_from_id:
+                    Lease.objects.filter(pk=lease.renewed_from_id).update(status=Lease.Status.ENDED)
                 generate_rent_dues(lease)
     except Exception:
         for file in reversed(written):

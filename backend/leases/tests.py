@@ -1,3 +1,4 @@
+from datetime import date
 from functools import partial
 from hashlib import sha256
 from io import BytesIO
@@ -14,7 +15,7 @@ from rest_framework.test import APIClient
 from reportlab.platypus import SimpleDocTemplate
 
 from accounts.models import Account
-from organizations.models import Organization, OrganizationMembership
+from organizations.models import Organization, OrganizationMembership, TenantProfile
 from payments.models import RentDue
 from properties.models import Property, PropertyItem
 
@@ -59,6 +60,8 @@ class LeaseFlowTests(TestCase):
             organization=other, account=cls.third, role=OrganizationMembership.Role.TENANT,
             invited_name="Tiers", invited_phone=cls.third.phone, joined_at=now(),
         )
+        for member in (cls.member, cls.other_member):
+            TenantProfile.objects.create(membership=member, status=TenantProfile.Status.VALIDATED)
 
     def setUp(self):
         self.owner_api = authenticated(self.owner)
@@ -316,7 +319,8 @@ class LeaseFlowTests(TestCase):
         self.assertEqual(read_pdf(self.tenant_api, f"{api}/preview"), read_pdf(self.owner_api, f"{api}/pdf"))
         self.assertEqual(LeaseDocument.objects.count(), 1)
 
-    def test_inventory_writes_are_blocked_from_submission_through_activation(self):
+    @patch("properties.inventory.localdate", return_value=date(2026, 2, 1))
+    def test_inventory_writes_are_blocked_from_submission_through_activation(self, _today):
         lease = self.create()
         root = f"/api/biens/{self.item.pk}/elements"
         self.assertEqual(self.owner_api.post(root, {"label": "Porte"}, format="json").status_code, 200)

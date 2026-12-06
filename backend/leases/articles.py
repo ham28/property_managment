@@ -14,10 +14,16 @@ def build_articles(lease):
     furnished = data["property"]["furnished"]
     furniture_terms = ("\nLe logement est loué meublé : les meubles et équipements listés ci-dessus "
                        "sont remis au locataire.") if furnished else ""
-    start, end = (date_fr(date.fromisoformat(data[key])) for key in ("start_date", "end_date"))
+    start = date_fr(date.fromisoformat(data["start_date"]))
+    end = date_fr(date.fromisoformat(data["end_date"])) if data["end_date"] else None
+    notice = data.get("notice_months", 1)
+    termination = f"Par l’une des parties, avec un préavis écrit de {notice} mois." if notice != 1 else (
+        "Par l’une des parties, avec un préavis écrit d’un mois.")
+    if conditions := data.get("end_conditions", "").strip():
+        termination += f"\nConditions de fin fixées par le bailleur : {conditions.rstrip('.')}."
     articles = [
         ("Objet", "Le bailleur loue au locataire le bien désigné ci-dessus, à usage d’habitation."),
-        ("Durée", f"Du {start} au {end}."),
+        ("Durée", f"Du {start} au {end}." if end else f"À partir du {start}, pour une durée indéterminée."),
         ("Loyer", f"{montant(data['rent_amount'])} par mois, payable au plus tard le {data['due_day']} de chaque mois."),
         ("Caution", f"{montant(data['deposit_amount'])}, versée à la signature, restituée en fin de bail après constat "
          "de l’état du bien, déduction faite des sommes dues et des dégradations."),
@@ -30,7 +36,7 @@ def build_articles(lease):
          "paiement de ses consommations (eau, électricité) sauf convention contraire."),
         ("Obligations du bailleur", "Remettre le bien en bon état d’usage, garantir la jouissance paisible, "
          "assurer les grosses réparations."),
-        ("Résiliation", "Par l’une des parties, avec un préavis écrit d’un mois."),
+        ("Résiliation", termination),
         ("Modification", "Aucune modification sans accord signé des deux parties."),
     ]
     clauses = data.get("clauses", clause_lines(data["terms_text"]))

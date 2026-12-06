@@ -4,6 +4,7 @@ from django.urls import path
 from accounts import workflow as accounts
 from leases import views as leases
 from organizations import workflow as organizations
+from organizations import dossier
 from payments import workflow as payments
 from properties import workflow as properties
 from ui.views import ui_screen
@@ -19,6 +20,7 @@ urlpatterns = [
     path("api/organisations/<int:organization_id>/locataires", organizations.create_tenant),
     path("api/organisations/<int:organization_id>/biens", properties.create_property),
     path("api/biens/<int:property_id>", properties.update_property),
+    path("api/biens/<int:property_id>/archiver", properties.archive_property),
     path("api/biens/<int:property_id>/elements", properties.create_item),
     path("api/biens/<int:property_id>/elements/<int:item_id>", properties.update_item),
     path("api/biens/<int:property_id>/elements/<int:item_id>/photo", properties.item_photo),
@@ -33,4 +35,14 @@ urlpatterns = [
     path("api/leases/<int:lease_id>/pdf", leases.pdf),
     path("api/leases/<int:lease_id>/preview", leases.preview),
     path("api/leases/<int:lease_id>/verify", leases.verify),
+    path("api/mon-dossier", dossier.submit_dossier),
+    path("api/mon-dossier/garants", dossier.create_guarantor),
+    path("api/mon-dossier/garants/<int:guarantor_id>", dossier.change_guarantor),
+    path("api/mon-dossier/garants/<int:guarantor_id>/supprimer", dossier.delete_guarantor),
+    path("api/dossiers/<int:membership_id>/valider", dossier.validate_dossier),
+    path("api/dossiers/<int:membership_id>/refuser", dossier.reject_dossier),
+    path("api/dossiers/<int:membership_id>/cin/<str:side>", dossier.cin_photo),
+    path("api/baux/<int:lease_id>/conge", leases.give_notice),
+    path("api/baux/<int:lease_id>/renouveler", leases.renew),
+    path("api/baux/<int:lease_id>/terminer", leases.finish),
 ]

@@ -1,6 +1,7 @@
 from django.conf import settings
 from django.db import models
 from django.utils.timezone import now
+from django.core.files.storage import storages
 
 
 class Organization(models.Model):
@@ -39,3 +40,42 @@ class OrganizationMembership(models.Model):
 
     def __str__(self):
         return self.invited_name
+
+
+def cin_storage():
+    return storages["cin"]
+
+
+class TenantProfile(models.Model):
+    class Status(models.TextChoices):
+        INCOMPLETE = "incomplete", "Incomplet"
+        PENDING = "pending", "À valider"
+        VALIDATED = "validated", "Validé"
+        REJECTED = "rejected", "Refusé"
+
+    membership = models.OneToOneField(OrganizationMembership, models.CASCADE, related_name="profile")
+    cin_recto = models.ImageField(storage=cin_storage, null=True, blank=True)
+    cin_verso = models.ImageField(storage=cin_storage, null=True, blank=True)
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.INCOMPLETE)
+    submitted_at = models.DateTimeField(null=True, blank=True)
+    decided_at = models.DateTimeField(null=True, blank=True)
+    decided_by = models.ForeignKey(settings.AUTH_USER_MODEL, models.SET_NULL, null=True, blank=True)
+    reject_reason = models.TextField(blank=True)
+
+
+class Guarantor(models.Model):
+    class Relation(models.TextChoices):
+        FATHER = "father", "Père"
+        MOTHER = "mother", "Mère"
+        BROTHER = "brother", "Frère"
+        SISTER = "sister", "Sœur"
+        FRIEND = "friend", "Ami(e)"
+        OTHER = "other", "Autre"
+
+    profile = models.ForeignKey(TenantProfile, models.CASCADE, related_name="guarantors")
+    full_name = models.CharField(max_length=255)
+    phone = models.CharField(max_length=32)
+    address = models.CharField(max_length=255)
+    cin_number = models.CharField(max_length=12)
+    relation = models.CharField(max_length=7, choices=Relation.choices)
+    relation_other = models.CharField(max_length=255, blank=True)

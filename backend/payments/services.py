@@ -1,6 +1,7 @@
 from datetime import date, timedelta
 
 from django.db import models, transaction
+from django.utils.timezone import localdate
 
 from .models import Payment, RentDue
 
@@ -25,16 +26,27 @@ def rent_due_state(rent_due, today):
 
 @transaction.atomic
 def generate_rent_dues(lease):
-    if lease.end_date <= lease.start_date:
+    return ensure_rent_dues(lease, localdate())
+
+
+@transaction.atomic
+def ensure_rent_dues(lease, today):
+    if lease.end_date and lease.end_date <= lease.start_date:
         return
-    last_day = lease.end_date - timedelta(days=1)
+    horizon_year, horizon_month = divmod(today.year * 12 + today.month - 1 + 12, 12)
+    last_day = lease.end_date - timedelta(days=1) if lease.end_date else date(horizon_year, horizon_month + 1, 28)
+    if lease.termination_date:
+        last_day = min(last_day, lease.termination_date)
     first_month = lease.start_date.year * 12 + lease.start_date.month - 1
     last_month = last_day.year * 12 + last_day.month - 1
     for month_index in range(first_month, last_month + 1):
         year, zero_based_month = divmod(month_index, 12)
         month = zero_based_month + 1
+        due_date = date(year, month, lease.due_day)
+        if lease.termination_date and due_date > lease.termination_date:
+            break
         RentDue.objects.get_or_create(
             lease=lease,
             period=f"{year:04d}-{month:02d}",
-            defaults={"due_date": date(year, month, lease.due_day), "amount": lease.rent_amount},
+            defaults={"due_date": due_date, "amount": lease.rent_amount},
         )
