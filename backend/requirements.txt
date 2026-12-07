@@ -2,3 +2,7 @@ Django>=6.0,<6.1
 djangorestframework>=3.17,<4
 Pillow
 reportlab
+gunicorn
+whitenoise
+dj-database-url
+psycopg2-binary

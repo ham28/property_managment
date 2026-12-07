@@ -31,7 +31,8 @@ internal class Http(private val context: Context) {
         get() = storage.token
         set(value) { storage.token = value }
 
-    private val client = OkHttpClient.Builder().followRedirects(false).retryOnConnectionFailure(false).build()
+    private val client = OkHttpClient.Builder().followRedirects(false).retryOnConnectionFailure(false)
+        .connectTimeout(90, TimeUnit.SECONDS).readTimeout(90, TimeUnit.SECONDS).writeTimeout(90, TimeUnit.SECONDS).build()
     val images = ImageLoader.Builder(context).okHttpClient { client }.build()
 
     private fun scope(session: String?) = sha256("${BuildConfig.MOCK}|${base}|${session.orEmpty()}".toByteArray())
