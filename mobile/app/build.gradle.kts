@@ -4,6 +4,14 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+fun quoted(value: String) = "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+
+val releaseStore = providers.gradleProperty("RELEASE_STORE_FILE").orNull ?: System.getenv("RELEASE_STORE_FILE")
+val releaseStorePassword = providers.gradleProperty("RELEASE_STORE_PASSWORD").orNull ?: System.getenv("RELEASE_STORE_PASSWORD")
+val releaseKeyAlias = providers.gradleProperty("RELEASE_KEY_ALIAS").orNull ?: System.getenv("RELEASE_KEY_ALIAS")
+val releaseKeyPassword = providers.gradleProperty("RELEASE_KEY_PASSWORD").orNull ?: System.getenv("RELEASE_KEY_PASSWORD")
+val releaseSigning = listOf(releaseStore, releaseStorePassword, releaseKeyAlias, releaseKeyPassword).all { !it.isNullOrBlank() }
+
 android {
     namespace = "mg.gestionlocative"
     compileSdk = 36
@@ -18,8 +26,6 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "1.0"
-        val url = providers.gradleProperty("baseUrl").getOrElse("http://10.0.2.2:8000/")
-        buildConfigField("String", "BASE_URL", "\"" + url.replace("\\", "\\\\").replace("\"", "\\\"") + "\"")
         buildConfigField("boolean", "MOCK", "false")
     }
 
@@ -28,15 +34,31 @@ android {
         buildConfig = true
     }
 
+    signingConfigs {
+        if (releaseSigning) {
+            create("release") {
+                storeFile = file(releaseStore!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
+            val url = providers.gradleProperty("baseUrl").getOrElse("http://10.0.2.2:8000/").trimEnd('/') + "/"
+            buildConfigField("String", "BASE_URL", quoted(url))
             buildConfigField("boolean", "MOCK", (providers.gradleProperty("mock").orElse("false").get() == "true").toString())
         }
         release {
+            val url = providers.gradleProperty("baseUrl").getOrElse("https://gestion-locative-api-on3e.onrender.com/").trimEnd('/') + "/"
+            buildConfigField("String", "BASE_URL", quoted(url))
             isMinifyEnabled = true
             isShrinkResources = true
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            if (releaseSigning) signingConfig = signingConfigs.getByName("release")
         }
     }
 }
