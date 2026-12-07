@@ -5,4 +5,6 @@ reportlab
 gunicorn
 whitenoise
 dj-database-url
-psycopg2-binary
+psycopg[binary]
+python-dotenv
+django-storages[s3]
