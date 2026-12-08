@@ -1,9 +1,9 @@
+from config.time import today as current_day
 from collections import defaultdict
 from datetime import date, timedelta
 from urllib.parse import urlencode
 
 from django.db.models import F
-from django.utils.timezone import localdate
 
 from leases.lifecycle import LIVE, SIGNED, add_months
 from leases.models import Lease
@@ -57,7 +57,7 @@ def leased_homes(account, today):
 
 
 def months_to(today):
-    return [add_months(today.replace(day=1), offset) for offset in range(-5, 1)]
+    return [add_months(today.replace(day=1), -offset) for offset in range(12)]
 
 
 def percent(paid, expected):
@@ -177,6 +177,10 @@ def todo_alerts(account, leases, today):
 
     groups = [
         ("Dossiers à valider", "warning", dossiers),
+        ("Congé à traiter", "warning", targets(
+            lease for lease in leases if lease.status == Lease.Status.NOTICE
+            and lease.termination_state == Lease.TerminationState.PENDING
+            and lease.terminated_by_id != lease.landlord_id)),
         ("Contrats qui se terminent dans 30 jours", "warning", targets(
             lease for lease in leases if lease.status in LIVE
             and (date_end := lease.termination_date or lease.end_date)
@@ -199,7 +203,7 @@ def dashboard_page(elements, today, *, recap=False):
 
 @screen(DASHBOARD)
 def dashboard_screen(request):
-    today = localdate()
+    today = current_day()
     leases, dues = leased_homes(request.user, today)
     selected = request.query_params.get("filtre", "tous")
     if selected not in STATES:
@@ -249,7 +253,7 @@ def dashboard_screen(request):
 
 @screen(f"{DASHBOARD}/recapitulatif")
 def recap_screen(request):
-    today = localdate()
+    today = current_day()
     leases, dues = leased_homes(request.user, today)
     months = months_to(today)
     periods = [f"{month:%Y-%m}" for month in months]
@@ -270,7 +274,7 @@ def recap_screen(request):
                                   {"symbol": cells[key].get(period, "none")} for period in periods
                               ]})
     return dashboard_page([
-        {"type": "table", "columns": [MONTHS[month.month - 1] for month in months],
+        {"type": "table", "columns": ["Locataire", *[f"{MONTHS[month.month - 1].rstrip('.')} {month:%y}" for month in months]],
          "rows": sorted(rows.values(), key=lambda row: (row["title"].casefold(), row["subtitle"].casefold())),
          "legend": [
              {"symbol": "paid", "label": "Payé"}, {"symbol": "pending", "label": "À valider"},

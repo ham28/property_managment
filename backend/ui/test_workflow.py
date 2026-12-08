@@ -424,7 +424,7 @@ class WorkflowTests(TestCase):
         self.assertEqual(dossier["title"], "Dossier")
         self.assertEqual(contract["buttons"][0]["action"]["target"], f"/api/ui/baux/{self.lease.pk}/apercu")
         self.assertEqual(heading["value"], "Historique des paiements")
-        self.assertEqual(progress, {"type": "progress", "value": 20, "label": "1 mois payés sur 5"})
+        self.assertEqual(progress, {"type": "progress", "value": 20, "label": "1 mois payé sur 5"})
         self.assertEqual(tenant["elements"], [progress, *dues])
         self.assertEqual([due["badge"]["label"] for due in dues],
                          ["Payé", "À valider", "En retard", "Refusé", "À venir"])
@@ -443,6 +443,7 @@ class WorkflowTests(TestCase):
             f"/api/ui/biens/{self.other_item.pk}/locataires/{self.lease.tenant_id}"
         ).json()["elements"]
         self.assertEqual(owner_elements[1]["value"], "Aucun contrat pour ce locataire.")
-        self.assertEqual(owner_elements[2]["action"]["target"], f"/api/ui/biens/{self.other_item.pk}/contrat/nouveau")
+        self.assertEqual(owner_elements[2]["action"]["target"],
+                         f"/api/ui/biens/{self.other_item.pk}/contrat/nouveau?locataire={self.lease.tenant_id}")
         self.assertEqual(self.tenant_api.get("/api/ui/mon-loyer/historique").json()["elements"][0]["value"],
                          "Aucun contrat pour le moment.")

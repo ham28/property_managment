@@ -105,11 +105,21 @@ def dossier_screen(request):
         elements.append(alert("Dossier refusé", f"Motif : {profile.reject_reason}", tone="error"))
     elif not editable:
         elements.append(pending_alert() if profile.status == Status.PENDING else alert("Dossier validé", "", tone="success"))
-    elements += [text("Carte d'identité (CIN)", "label")]
+    account = profile.membership.account
+    elements += [text("Mes informations", "label"), text(f"Nom complet : {account.full_name}"),
+                 text(f"Téléphone : {account.phone}")]
     if editable:
-        elements.append(submission("dossier", [cin_row(profile, editable=True)], "mon-dossier",
+        elements.append(submission("dossier", [field("cin_number", "Numéro de CIN · 12 chiffres", required=True,
+                                   placeholder="12 chiffres", value=profile.cin_number, validation=CIN_NUMBER),
+                                   field("address", "Adresse actuelle", required=True, placeholder="Quartier, ville",
+                                         value=profile.address), cin_row(profile, editable=True)], "mon-dossier",
                                    label="Envoyer à nouveau" if rejected else "Enregistrer mon dossier"))
     else:
+        elements.append(text("Numéro de CIN", "label"))
+        elements.append(text(profile.cin_number))
+        elements.append(text("Adresse actuelle", "label"))
+        elements.append(text(profile.address))
+        elements.append(text("Carte d'identité (CIN)", "label"))
         elements.append(cin_row(profile))
     elements += [text("Garants", "label")]
     elements += [guarantor_card(guarantor, editable=editable) for guarantor in profile.guarantors.order_by("pk")]
@@ -170,14 +180,27 @@ def upload_cin(request, side):
 def submit_dossier(request):
     profile = my_profile(request)
     lock_profile(profile)
-    errors = {f"cin_{side}": "Photo manquante." for side in CIN if not getattr(profile, f"cin_{side}")}
+    class ProfileForm(forms.ModelForm):
+        cin_number = PatternField(CIN_NUMBER)
+        address = forms.CharField(max_length=200, strip=True)
+
+        class Meta:
+            model = TenantProfile
+            fields = ("cin_number", "address")
+
+    bound = ProfileForm(request.data, instance=profile)
+    bound.is_valid()
+    errors = {key: messages[0] for key, messages in bound.errors.items()}
+    errors.update({f"cin_{side}": "Photo manquante." for side in CIN if not getattr(profile, f"cin_{side}")})
     if not profile.guarantors.exists():
         errors["garants"] = "Ajoutez au moins un garant."
     if errors:
         return invalid(errors)
+    profile.cin_number = bound.cleaned_data["cin_number"]
+    profile.address = bound.cleaned_data["address"]
     profile.status, profile.submitted_at = Status.PENDING, now()
     profile.decided_at, profile.decided_by, profile.reject_reason = None, None, ""
-    profile.save(update_fields=["status", "submitted_at", "decided_at", "decided_by", "reject_reason"])
+    profile.save(update_fields=["cin_number", "address", "status", "submitted_at", "decided_at", "decided_by", "reject_reason"])
     return success("Dossier envoyé.", next_action={**navigate("mon-loyer"), "reset": True})
 
 
@@ -276,7 +299,10 @@ def dossier_card(profile, root):
 def owner_dossier_screen(request, property_id, membership_id):
     profile = owned_profile(request.user, membership_id, property_id)
     name = profile.membership.account.full_name
-    elements = [text("Carte d'identité (CIN)", "label"), cin_row(profile), text("Garants", "label")]
+    account = profile.membership.account
+    elements = [card("Locataire", lines=[name, account.phone, f"CIN : {profile.cin_number}", profile.address],
+                      buttons=[button("Appeler", {"type": "call", "phone": account.phone}, "secondary")]),
+                text("Carte d'identité (CIN)", "label"), cin_row(profile), text("Garants", "label")]
     elements += [guarantor_card(guarantor, call=True) for guarantor in profile.guarantors.order_by("pk")]
     subtitle = profile.get_status_display()
     if profile.status == Status.PENDING:

@@ -7,10 +7,11 @@ from django import forms
 from django.db import transaction
 from django.http import FileResponse, Http404, JsonResponse
 from django.shortcuts import get_object_or_404
-from django.utils.timezone import localdate, now
+from django.utils.timezone import now
 from rest_framework.exceptions import PermissionDenied
 
 from organizations.access import owned_leases, owned_property
+from config.time import today
 from properties.inventory import lock_inventory
 from ui.workflow import endpoint, form_errors, invalid, success
 from ui.format import date_fr
@@ -21,6 +22,7 @@ from .lifecycle import SIGNED, add_months, can_renew, refresh_lease_status
 from .models import Lease
 from .pdf import lease_pdf
 from .services import SignatureRejected, add_signature
+from payments.services import ensure_rent_dues
 from .snapshot import capture_contract
 
 
@@ -129,7 +131,7 @@ def preview(request, lease_id):
     if lease is None:
         get_object_or_404(Lease.objects.only("pk"), pk=lease_id)
         raise PermissionDenied("Vous n’avez pas accès à ce contrat.")
-    refresh_lease_status(lease, localdate())
+    refresh_lease_status(lease, today())
     if lease.status not in {Lease.Status.DRAFT, Lease.Status.PENDING_SIGNATURE}:
         return signed_pdf(lease)
     content = lease_pdf(lease, (), now(), preview=True)
@@ -156,6 +158,10 @@ class NoticeForm(forms.Form):
     reason = forms.CharField(required=False)
 
 
+class NoticeRefusalForm(forms.Form):
+    reason = forms.CharField(required=True, max_length=1000)
+
+
 @endpoint("POST")
 @transaction.atomic
 def give_notice(request, lease_id):
@@ -166,7 +172,7 @@ def give_notice(request, lease_id):
     if not form.is_valid():
         return form_errors(form)
     departure = form.cleaned_data["departure_date"]
-    earliest = add_months(localdate(), lease.notice_months)
+    earliest = add_months(today(), lease.notice_months)
     if departure < earliest:
         return invalid({"departure_date": f"Au plus tôt le {date_fr(earliest)}."})
     if lease.end_date and departure > lease.end_date:
@@ -174,6 +180,8 @@ def give_notice(request, lease_id):
     if not Lease.objects.filter(pk=lease.pk, status=Lease.Status.ACTIVE).update(
         status=Lease.Status.NOTICE, termination_date=departure, terminated_by=request.user,
         termination_requested_at=now(), termination_reason=form.cleaned_data["reason"],
+        termination_state=Lease.TerminationState.PENDING, termination_decided_at=None,
+        termination_decided_by=None, termination_decision_reason="",
     ):
         raise locked()
     lease.rentdue_set.filter(due_date__gt=departure, payments__isnull=True).delete()
@@ -182,14 +190,63 @@ def give_notice(request, lease_id):
     return success("Congé enregistré.", target)
 
 
+def notice_decision_target(lease, account):
+    return (f"biens/{lease.property_id}/locataires/{lease.tenant_id}"
+            if account.pk == lease.landlord_id else "mon-contrat")
+
+
+@endpoint("POST")
+@transaction.atomic
+def accept_notice(request, lease_id):
+    lease = party_lease(request.user, lease_id)
+    refresh_lease_status(lease, today())
+    if (lease.status != Lease.Status.NOTICE or lease.termination_state != Lease.TerminationState.PENDING
+            or lease.terminated_by_id == request.user.pk):
+        raise locked()
+    updated = Lease.objects.filter(pk=lease.pk, status=Lease.Status.NOTICE,
+                                   termination_state=Lease.TerminationState.PENDING).update(
+        termination_state=Lease.TerminationState.ACCEPTED, termination_decided_at=now(),
+        termination_decided_by=request.user, termination_decision_reason="",
+    )
+    if not updated:
+        raise locked()
+    return success("Congé accepté.", notice_decision_target(lease, request.user))
+
+
+@endpoint("POST")
+@transaction.atomic
+def refuse_notice(request, lease_id):
+    lease = party_lease(request.user, lease_id)
+    refresh_lease_status(lease, today())
+    if (lease.status != Lease.Status.NOTICE or lease.termination_state != Lease.TerminationState.PENDING
+            or lease.terminated_by_id == request.user.pk):
+        raise locked()
+    form = NoticeRefusalForm(request.data)
+    if not form.is_valid():
+        return form_errors(form)
+    reason = form.cleaned_data["reason"].strip()
+    if not reason:
+        return invalid({"reason": "Indiquez un motif."})
+    updated = Lease.objects.filter(pk=lease.pk, status=Lease.Status.NOTICE,
+                                   termination_state=Lease.TerminationState.PENDING).update(
+        status=Lease.Status.ACTIVE, termination_date=None, termination_state=Lease.TerminationState.REFUSED,
+        termination_decided_at=now(), termination_decided_by=request.user, termination_decision_reason=reason,
+    )
+    if not updated:
+        raise locked()
+    lease.refresh_from_db()
+    ensure_rent_dues(lease, today())
+    return success("Congé refusé.", notice_decision_target(lease, request.user))
+
+
 @endpoint("POST")
 @transaction.atomic
 def renew(request, lease_id):
     lease = get_object_or_404(owned_leases(request.user).filter(landlord=request.user), pk=lease_id)
     lock_inventory(lease.property_id)
-    today = localdate()
-    refresh_lease_status(lease, today)
-    if not can_renew(lease, today):
+    current_day = today()
+    refresh_lease_status(lease, current_day)
+    if not can_renew(lease, current_day):
         raise locked()
     if lease.property.archived_at:
         raise Http404
@@ -210,7 +267,7 @@ def renew(request, lease_id):
 @endpoint("POST")
 def finish(request, lease_id):
     lease = get_object_or_404(owned_leases(request.user).filter(landlord=request.user), pk=lease_id)
-    refresh_lease_status(lease, localdate())
+    refresh_lease_status(lease, today())
     if not Lease.objects.filter(pk=lease.pk, status=Lease.Status.EXPIRED).update(status=Lease.Status.ENDED):
         raise locked()
     return success("Contrat terminé.", next_action={"type": "refresh"})

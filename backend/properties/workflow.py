@@ -1,12 +1,13 @@
+from config.time import today as current_day
 from django import forms
 from django.db import transaction
 from django.http import Http404
 from django.shortcuts import get_object_or_404
-from django.utils.timezone import localdate, now
+from django.utils.timezone import now
 
 from leases.models import Lease
 from leases.lifecycle import LIVE, can_renew, current_contract, lease_alert, lease_period, refresh_lease_statuses, status_badge
-from leases.screens import ending_actions
+from leases.screens import ending_actions, notice_response_controls
 from organizations.access import (
     active_tenants, get_or_create_default_organization, is_tenant, owned_organization, owned_organizations, owned_property,
 )
@@ -14,7 +15,7 @@ from organizations.dossier import Status as ProfileStatus, dossier_card
 from payments.services import RentDueState, rent_due_state
 from payments.workflow import due_history
 from ui.elements import button, card, field, list_, row, text
-from ui.format import montant
+from ui.format import date_fr, montant
 from ui.inputs import RENT, ROOMS, SURFACE, MoneyField, days
 from ui.registry import screen
 from ui.workflow import DASHBOARD, command_button, endpoint, form_errors, image_file, invalid, link, navigate, page, photo, submission, success
@@ -52,7 +53,7 @@ def properties_screen(request):
 
 def current_lease(item):
     leases = item.lease_set.all()
-    refresh_lease_statuses(leases, localdate())
+    refresh_lease_statuses(leases, current_day())
     return current_contract(leases.exclude(status__in=[Lease.Status.ENDED, Lease.Status.EXPIRED, Lease.Status.CANCELLED]),
                             pending_first=True)
 
@@ -62,8 +63,14 @@ def property_card(item):
     tenant = lease.tenant if lease and lease.status in LIVE else None
     rent = lease.rent_amount if tenant else item.rent_amount
     badge = None
+    lines = None
+    if lease and lease.status == Lease.Status.NOTICE and lease.termination_state == Lease.TerminationState.ACCEPTED:
+        badge = {"label": f"Disponible dès le {date_fr(lease.termination_date)}", "tone": "success"}
+        lines = [f"Départ de {tenant.account.full_name} le {date_fr(lease.termination_date)} · {montant(rent)} par mois"]
+    elif lease is None:
+        badge = {"label": "Disponible", "tone": "success"}
     if lease and lease.status == Lease.Status.ACTIVE:
-        today = localdate()
+        today = current_day()
         due = lease.rentdue_set.filter(period=f"{today:%Y-%m}").first()
         if due:
             state, _ = rent_due_state(due, today)
@@ -73,7 +80,7 @@ def property_card(item):
             }[state]
             badge = {"label": label, "tone": tone}
     root = f"biens/{item.pk}"
-    return card(item.name, lines=[f"Locataire : {tenant.invited_name} · {montant(rent)} par mois"
+    return card(item.name, lines=lines or [f"Locataire : {tenant.invited_name} · {montant(rent)} par mois"
                 if tenant else "Aucun locataire pour le moment"], badge=badge,
                 buttons=None if tenant else [link("Ajouter un locataire", f"{root}/locataires/nouveau", "secondary")],
                 action=navigate(root))
@@ -95,9 +102,19 @@ def property_screen(request, property_id):
                   .values_list("tenant_id", flat=True))
     tenants = active_tenants(item.organization_id).select_related("account").order_by("account__full_name", "pk")
     return page("bien", item.name, [
+        *([card("Logement disponible", lines=[f"Départ de {lease.tenant.account.full_name} le {date_fr(lease.termination_date)}"],
+                badge={"label": f"Disponible dès le {date_fr(lease.termination_date)}", "tone": "success"})]
+          if lease and lease.status == Lease.Status.NOTICE and lease.termination_state == Lease.TerminationState.ACCEPTED
+          else [card("Disponible", badge={"label": "Disponible", "tone": "success"})] if lease is None else []),
         text("Locataires", "label"),
-        list_([card(tenant.account.full_name, lines=[tenant.account.phone],
-                    badge={"label": "Contrat en cours", "tone": "success"} if tenant.pk in ongoing else None,
+        list_([card(tenant.account.full_name, lines=[tenant.account.phone] +
+                    ([f"Départ de {tenant.account.full_name} le {date_fr(lease.termination_date)}"]
+                     if lease and lease.tenant_id == tenant.pk and lease.status == Lease.Status.NOTICE
+                     and lease.termination_state == Lease.TerminationState.ACCEPTED else []),
+                    badge=({"label": f"Disponible dès le {date_fr(lease.termination_date)}", "tone": "success"}
+                           if lease and lease.tenant_id == tenant.pk and lease.status == Lease.Status.NOTICE
+                           and lease.termination_state == Lease.TerminationState.ACCEPTED else
+                           {"label": "Contrat en cours", "tone": "success"} if tenant.pk in ongoing else None),
                     action=navigate(f"{root}/locataires/{tenant.pk}"))
                for tenant in tenants], "Aucun locataire pour le moment."),
         link("Ajouter un locataire", f"{root}/locataires/nouveau", "secondary"),
@@ -118,7 +135,7 @@ def property_tenant_screen(request, property_id, membership_id):
         raise Http404
     item = owned_property(request.user, property_id)
     tenant = get_object_or_404(active_tenants(item.organization_id).select_related("account", "profile"), pk=membership_id)
-    today = localdate()
+    today = current_day()
     leases = item.lease_set.filter(tenant=tenant)
     refresh_lease_statuses(leases, today)
     lease = current_contract(leases.exclude(status=Lease.Status.DRAFT, renewed_from__isnull=False), pending_first=True)
@@ -129,11 +146,12 @@ def property_tenant_screen(request, property_id, membership_id):
     pending = profile and profile.status == ProfileStatus.PENDING
     elements = []
     if lease:
-        if banner := lease_alert(lease, today):
+        if banner := lease_alert(lease, today, request.user):
             if can_renew(lease, today):
                 action = command_button("Renouveler le contrat", f"baux/{lease.pk}/renouveler")
                 banner["action"] = {**action["action"], "label": action["label"]}
             elements.append(banner)
+        elements.extend(notice_response_controls(lease, request.user))
     elements.append({"type": "row", "children": [
         button("Appeler", {"type": "call", "phone": phone}, "secondary"),
         button("SMS", {"type": "sms", "phone": phone}, "secondary"),
@@ -149,7 +167,7 @@ def property_tenant_screen(request, property_id, membership_id):
                              ]))
     else:
         elements.extend([text("Aucun contrat pour ce locataire."),
-                         link("Créer le contrat", f"biens/{item.pk}/contrat/nouveau")])
+                         link("Créer le contrat", f"biens/{item.pk}/contrat/nouveau?locataire={tenant.pk}")])
     if dossier and not pending:
         elements.append(dossier)
     if lease:

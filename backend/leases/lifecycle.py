@@ -1,7 +1,7 @@
 from calendar import monthrange
-from datetime import date
+from datetime import date, timedelta
 
-from django.utils.timezone import localdate
+from django.utils.timezone import localdate, now
 
 from ui.elements import alert
 from ui.format import date_fr
@@ -19,13 +19,19 @@ def add_months(day, months):
 
 
 def refresh_lease_statuses(leases, today):
+    overdue = leases.filter(status=Lease.Status.NOTICE, termination_state=Lease.TerminationState.PENDING,
+                            termination_requested_at__date__lte=today - timedelta(days=7))
+    overdue.update(termination_state=Lease.TerminationState.ACCEPTED, termination_decided_at=now(),
+                   termination_decided_by=None, termination_decision_reason="Accepté automatiquement")
     leases.filter(status=Lease.Status.ACTIVE, end_date__lte=today).update(status=Lease.Status.EXPIRED)
     leases.filter(status=Lease.Status.NOTICE, termination_date__lte=today).update(status=Lease.Status.ENDED)
 
 
 def refresh_lease_status(lease, today):
     refresh_lease_statuses(Lease.objects.filter(pk=lease.pk), today)
-    lease.refresh_from_db(fields=["status", "termination_date", "termination_requested_at", "terminated_by"])
+    lease.refresh_from_db(fields=["status", "termination_date", "termination_requested_at", "terminated_by",
+                                  "termination_state", "termination_decided_at", "termination_decided_by",
+                                  "termination_decision_reason"])
     return lease
 
 
@@ -43,6 +49,10 @@ def lease_period(lease):
 
 
 def status_badge(lease):
+    if lease.status == Lease.Status.NOTICE and lease.termination_state == Lease.TerminationState.PENDING:
+        return {"label": "Congé en attente de réponse", "tone": "warning"}
+    if lease.status == Lease.Status.NOTICE and lease.termination_state == Lease.TerminationState.ACCEPTED:
+        return {"label": "Préavis en cours", "tone": "warning"}
     tone = {Lease.Status.ACTIVE: "success", Lease.Status.NOTICE: "warning", Lease.Status.EXPIRED: "error"}
     return {"label": lease.get_status_display(), "tone": tone.get(lease.status, "neutral")}
 
@@ -52,12 +62,29 @@ def can_renew(lease, today):
         lease.status == Lease.Status.ACTIVE and 0 < (lease.end_date - today).days <= 30)
 
 
-def lease_alert(lease, today):
+def lease_alert(lease, today, account=None):
+    if lease.termination_state == Lease.TerminationState.REFUSED:
+        if account is not None and account.pk == lease.terminated_by_id:
+            return alert("Congé refusé", f"Motif : {lease.termination_decision_reason}", tone="error",
+                         action={"type": "navigate", "target": f"/api/ui/baux/{lease.pk}/conge",
+                                 "label": "Donner un nouveau congé"})
+        return None
     if lease.status == Lease.Status.NOTICE:
-        party = "le propriétaire" if lease.terminated_by_id == lease.landlord_id else "le locataire"
-        requested = date_fr(localdate(lease.termination_requested_at))[:5]
-        return alert("Congé donné", f"Fin du contrat le {date_fr(lease.termination_date)}. "
-                     f"Demande du {requested} par {party}.", tone="warning")
+        if lease.termination_state == Lease.TerminationState.PENDING:
+            author = account is not None and account.pk == lease.terminated_by_id
+            if not author:
+                party = "Le propriétaire" if lease.terminated_by_id == lease.landlord_id else "Le locataire"
+                requested = localdate(lease.termination_requested_at)
+                return alert("Congé reçu", f"{party} quitte le logement le {date_fr(lease.termination_date)}. "
+                             f"Demande du {date_fr(requested)[:5]}. "
+                             f"Sans réponse avant le {date_fr(requested + timedelta(days=7))[:5]}, "
+                             "il sera accepté automatiquement.", tone="warning")
+            return alert("Congé en attente de réponse", f"Départ prévu le {date_fr(lease.termination_date)}.", tone="warning")
+        if lease.termination_state == Lease.TerminationState.ACCEPTED:
+            if account is not None and account.pk == lease.terminated_by_id:
+                party = "Votre propriétaire" if account.pk == lease.tenant.account_id else "Le locataire"
+                return alert("Congé accepté", f"{party} a accepté. Départ le {date_fr(lease.termination_date)}.", tone="success")
+            return None
     if lease.status == Lease.Status.EXPIRED:
         return alert("Contrat échu", "", tone="error")
     if can_renew(lease, today):

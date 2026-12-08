@@ -44,6 +44,8 @@ urlpatterns = [
     path("api/dossiers/<int:membership_id>/refuser", dossier.reject_dossier),
     path("api/dossiers/<int:membership_id>/cin/<str:side>", dossier.cin_photo),
     path("api/baux/<int:lease_id>/conge", leases.give_notice),
+    path("api/baux/<int:lease_id>/conge/accepter", leases.accept_notice),
+    path("api/baux/<int:lease_id>/conge/refuser", leases.refuse_notice),
     path("api/baux/<int:lease_id>/renouveler", leases.renew),
     path("api/baux/<int:lease_id>/terminer", leases.finish),
 ]

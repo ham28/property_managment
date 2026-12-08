@@ -66,7 +66,7 @@ class DashboardTests(TestCase):
     def setUp(self):
         self.api = client_for(self.owner)
         for module in ("payments.dashboard", "properties.workflow", "payments.workflow"):
-            self.enterContext(patch(f"{module}.localdate", return_value=TODAY))
+            self.enterContext(patch(f"{module}.current_day", return_value=TODAY))
 
     def get(self, suffix=""):
         response = self.api.get(ROOT + suffix)
@@ -98,8 +98,9 @@ class DashboardTests(TestCase):
         collected = self.by_type("card")
         self.assertEqual((collected["amount"], collected["progress"]["value"], collected["tone"]), ("500 Ar", 41, "error"))
         self.assertEqual(collected["lines"], ["sur 1 200 Ar attendus", "En retard : 2 loyers · 500 Ar"])
-        self.assertEqual([bar["value"] for bar in self.by_type("bar_chart")["bars"]], [100, 0, 0, 0, 50, 41])
-        self.assertEqual([bar["tone"] for bar in self.by_type("bar_chart")["bars"]], ["success", *["warning"] * 5])
+        self.assertEqual([bar["value"] for bar in self.by_type("bar_chart")["bars"]], [41, 50, 0, 0, 0, 100, 0, 0, 0, 0, 0, 0])
+        self.assertEqual([bar["tone"] for bar in self.by_type("bar_chart")["bars"]],
+                         [*["warning"] * 5, "success", *["warning"] * 6])
         self.assertEqual([(item["label"], item["value"], item["tone"]) for item in self.by_type("stacked_bar")["segments"]],
                          [("Payé", 1, "success"), ("À valider", 1, "warning"), ("À payer", 1, "neutral"),
                           ("En retard", 1, "error")])
@@ -141,14 +142,15 @@ class DashboardTests(TestCase):
         recap = self.get("/recapitulatif")
         switch, table, hint = recap["elements"]
         self.assertTrue(switch["options"][1]["selected"])
-        self.assertEqual(table["columns"], ["Juil.", "Août", "Sept.", "Oct.", "Nov.", "Déc."])
+        self.assertEqual(table["columns"], ["Locataire", "Déc 26", "Nov 26", "Oct 26", "Sept 26", "Août 26", "Juil 26",
+                                                   "Juin 26", "Mai 26", "Avr 26", "Mars 26", "Févr 26", "Janv 26"])
         self.assertEqual([entry["symbol"] for entry in table["legend"]], ["paid", "pending", "late", "none"])
         self.assertEqual(hint["value"], "Touchez un nom pour ouvrir la fiche du locataire.")
         by_name = {row["title"]: [item["symbol"] for item in row["cells"]] for row in table["rows"]}
-        self.assertEqual(by_name["Ana R."], ["none", "none", "none", "none", "late", "late"])
-        self.assertEqual(by_name["Bina R."][-2:], ["pending", "pending"])
-        self.assertEqual(by_name["Céline R."][-2:], ["paid", "paid"])
-        self.assertEqual(by_name["Dina R."][-1], "none")
+        self.assertEqual(by_name["Ana R."], ["late", "late", *["none"] * 10])
+        self.assertEqual(by_name["Bina R."][:2], ["pending", "pending"])
+        self.assertEqual(by_name["Céline R."][:2], ["paid", "paid"])
+        self.assertEqual(by_name["Dina R."][0], "none")
         path = table["rows"][0]["action"]["target"]
         self.assertEqual(client_for(self.other_owner).get(path).status_code, 404)
         self.assertEqual(client_for(self.alpha.tenant.account).get(ROOT).status_code, 403)

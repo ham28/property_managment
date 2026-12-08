@@ -1,7 +1,7 @@
+from config.time import today as current_day
 from datetime import date, timedelta
 
 from django.db import models, transaction
-from django.utils.timezone import localdate
 
 from .models import Payment, RentDue
 
@@ -26,7 +26,7 @@ def rent_due_state(rent_due, today):
 
 @transaction.atomic
 def generate_rent_dues(lease):
-    return ensure_rent_dues(lease, localdate())
+    return ensure_rent_dues(lease, current_day())
 
 
 @transaction.atomic

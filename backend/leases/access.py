@@ -1,6 +1,6 @@
+from config.time import today as current_day
 from django.db.models import F
 from django.shortcuts import get_object_or_404
-from django.utils.timezone import localdate
 from rest_framework.exceptions import PermissionDenied
 
 from organizations.access import active_tenants, is_tenant, owned_leases
@@ -28,7 +28,7 @@ def party_leases(account):
 
 def party_lease(account, lease_id):
     lease = get_object_or_404(party_leases(account).select_related("property", "tenant__account", "landlord"), pk=lease_id)
-    return refresh_lease_status(lease, localdate())
+    return refresh_lease_status(lease, current_day())
 
 
 def party_role(lease, account):

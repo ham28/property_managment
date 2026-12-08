@@ -97,6 +97,7 @@ class LeaseFlowTests(TestCase):
         screen = self.owner_api.get(f"/api/ui/biens/{self.item.pk}/contrat/nouveau").json()
         fields = {field["key"]: field for item in screen["elements"][2]["fields"]
                   for field in item.get("fields", [item])}
+        self.assertEqual(fields["tenant"]["value"], self.member.pk)
         self.assertEqual(fields["rent_amount"]["value"], self.item.rent_amount)
         self.assertEqual(fields["due_day"]["value"], self.item.due_day)
         self.assertEqual(fields["clauses"]["value"], [])
@@ -319,7 +320,7 @@ class LeaseFlowTests(TestCase):
         self.assertEqual(read_pdf(self.tenant_api, f"{api}/preview"), read_pdf(self.owner_api, f"{api}/pdf"))
         self.assertEqual(LeaseDocument.objects.count(), 1)
 
-    @patch("properties.inventory.localdate", return_value=date(2026, 2, 1))
+    @patch("properties.inventory.current_day", return_value=date(2026, 2, 1))
     def test_inventory_writes_are_blocked_from_submission_through_activation(self, _today):
         lease = self.create()
         root = f"/api/biens/{self.item.pk}/elements"

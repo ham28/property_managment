@@ -1,6 +1,6 @@
+from config.time import today as current_day
 from django.core.exceptions import PermissionDenied
 from django.db.models import F
-from django.utils.timezone import localdate
 
 from leases.lifecycle import LIVE, refresh_lease_statuses
 from leases.models import Lease
@@ -17,7 +17,7 @@ def lock_inventory(property_id):
 
 def inventory_locked(property):
     leases = property.lease_set.all()
-    refresh_lease_statuses(leases, localdate())
+    refresh_lease_statuses(leases, current_day())
     return leases.filter(status__in=[Lease.Status.PENDING_SIGNATURE, *LIVE]).exists()
 
 

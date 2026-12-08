@@ -51,8 +51,13 @@ class ContractAndDossierTests(TestCase):
         photo_url = f"{review}/cin/recto"
         response = self.tenant_api.get("/api/ui/mon-loyer")
         self.assertEqual((response.json()["screen"], response.json()["layout"]), ("mon_dossier", "focused"))
+        personal = self.tenant_api.get("/api/ui/mon-dossier").json()
+        self.assertIn("Mes informations", [node.get("value") for node in personal["elements"]])
+        profile_fields = next(node for node in personal["elements"] if node["type"] == "form")["fields"]
+        self.assertEqual([(node.get("key"), node.get("required")) for node in profile_fields[:2]],
+                         [("cin_number", True), ("address", True)])
         response = self.tenant_api.post(dossier, {}, format="multipart")
-        self.assertEqual(set(response.json()["errors"]), {"cin_recto", "cin_verso", "garants"})
+        self.assertEqual(set(response.json()["errors"]), {"cin_recto", "cin_verso", "garants", "cin_number", "address"})
         self.assertEqual(response.json()["errors"]["cin_recto"], "Photo manquante.")
         upload = f"{dossier}/cin/recto"
         self.assertEqual(self.owner_api.post(upload, {"file": png()}, format="multipart").status_code, 404)
@@ -75,14 +80,18 @@ class ContractAndDossierTests(TestCase):
         self.assertEqual(guarantor.cin_number, "012345678901")
         self.assertEqual(self.tenant_api.put(f"{guarantors}/{guarantor.pk}", body, format="json").status_code, 200)
         elements = self.tenant_api.get("/api/ui/mon-dossier").json()["elements"]
-        recto, _ = next(node for node in elements if node["type"] == "form")["fields"][0]["fields"]
+        form_fields = next(node for node in elements if node["type"] == "form")["fields"]
+        recto, _ = next(node for node in form_fields if node.get("type") == "row")["fields"]
         self.assertEqual(recto["preview_url"], photo_url)
         self.assertEqual(recto["upload"], {"endpoint": upload, "method": "POST"})
-        missing = self.tenant_api.post(dossier, {}, format="json")
+        dossier_data = {"cin_number": "0123 4567 8901", "address": "Analakely, Antananarivo"}
+        missing = self.tenant_api.post(dossier, dossier_data, format="json")
         self.assertEqual(missing.json()["errors"], {"cin_verso": "Photo manquante."})
         self.assertEqual(self.tenant_api.post(f"{dossier}/cin/verso", {"file": png()}, format="multipart").status_code, 200)
-        response = self.tenant_api.post(dossier, {}, format="json")
+        response = self.tenant_api.post(dossier, dossier_data, format="json")
         self.assertEqual(response.status_code, 200)
+        self.profile.refresh_from_db()
+        self.assertEqual((self.profile.cin_number, self.profile.address), ("012345678901", "Analakely, Antananarivo"))
         self.assertEqual(response.json()["next"], {"type": "navigate", "target": "/api/ui/mon-loyer", "reset": True})
         self.assertEqual(self.tenant_api.post(upload, {"file": png()}, format="multipart").status_code, 403)
         self.profile.refresh_from_db()
@@ -93,6 +102,9 @@ class ContractAndDossierTests(TestCase):
                          "Dossier en attente de validation")
         self.assertEqual(self.tenant_api.delete(f"{guarantors}/{guarantor.pk}").status_code, 403)
         self.assertEqual(self.owner_api.get(f"{self.fiche}/dossier").status_code, 200)
+        owner_dossier = self.owner_api.get(f"{self.fiche}/dossier").json()["elements"]
+        self.assertEqual(owner_dossier[0]["title"], "Locataire")
+        self.assertIn("CIN : 012345678901", owner_dossier[0]["lines"])
         for client in (self.owner_api, self.tenant_api):
             response = client.get(photo_url)
             self.assertEqual(response.status_code, 200)
@@ -105,7 +117,7 @@ class ContractAndDossierTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["next"], {"type": "back", "count": 2})
         self.assertContains(self.tenant_api.get("/api/ui/compte"), "Photo illisible")
-        self.assertEqual(self.tenant_api.post(dossier, {}, format="multipart").status_code, 200)
+        self.assertEqual(self.tenant_api.post(dossier, dossier_data, format="multipart").status_code, 200)
         response = self.owner_api.post(f"{review}/valider", {}, format="json")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["next"], {"type": "back", "count": 1})
@@ -167,9 +179,9 @@ class ContractAndDossierTests(TestCase):
         ensure_rent_dues(lease, self.today)
         self.assertEqual(list(lease.rentdue_set.filter(due_date__gt=departure)), [preserved])
         for path in ("/api/ui/mon-contrat", "/api/ui/mon-loyer"):
-            self.assertEqual(self.tenant_api.get(path).json()["elements"][0]["title"], "Congé donné")
-        self.assertIn("Congé donné", [node.get("title") for node in self.owner_api.get(self.fiche).json()["elements"]])
-        with patch("leases.screens.localdate", return_value=departure):
+            self.assertEqual(self.tenant_api.get(path).json()["elements"][0]["title"], "Congé en attente de réponse")
+        self.assertIn("Congé reçu", [node.get("title") for node in self.owner_api.get(self.fiche).json()["elements"]])
+        with patch("leases.screens.current_day", return_value=departure):
             contract = self.tenant_api.get("/api/ui/mon-contrat").json()["elements"][0]
             self.assertEqual(contract["badge"]["label"], "Terminé")
         lease.refresh_from_db()
@@ -193,16 +205,75 @@ class ContractAndDossierTests(TestCase):
         self.assertEqual(draft.start_date, end + timedelta(days=1))
         self.assertEqual(draft.end_date - draft.start_date, lease.end_date - lease.start_date)
         self.assertEqual((draft.rent_amount, draft.deposit_amount, draft.terms_text), (500, 250, "Clause de test"))
-        with patch("properties.workflow.localdate", return_value=end):
+        with patch("properties.workflow.current_day", return_value=end):
             self.assertIn("Contrat échu", [node.get("title") for node in self.owner_api.get(self.fiche).json()["elements"]])
         lease.refresh_from_db()
         self.assertEqual(lease.status, Lease.Status.EXPIRED)
         self.activate(draft)
         lease.refresh_from_db()
         self.assertEqual(lease.status, Lease.Status.ENDED)
-        with patch("leases.views.localdate", return_value=draft.end_date):
+        with patch("leases.views.today", return_value=draft.end_date):
             self.assertEqual(self.owner_api.post(f"/api/baux/{draft.pk}/terminer", {}).status_code, 200)
         self.assertEqual(self.owner_api.post(archive, {}).status_code, 200)
         self.assertEqual(self.owner_api.get(f"/api/ui/biens/{self.home.pk}").status_code, 404)
         self.assertNotContains(self.owner_api.get("/api/ui/biens"), self.home.name)
         self.assertEqual(self.owner_api.get(f"/api/ui/baux/{lease.pk}/historique").status_code, 200)
+
+    def test_notice_accept_refuse_and_automatic_acceptance(self):
+        self.profile.status = TenantProfile.Status.VALIDATED
+        self.profile.save(update_fields=["status"])
+        lease = self.make_lease(open_=True)
+        self.activate(lease)
+        notice = f"/api/baux/{lease.pk}/conge"
+        departure = add_months(self.today, 3)
+        self.assertEqual(self.tenant_api.post(notice, {"departure_date": departure.isoformat()}, format="json").status_code, 200)
+        lease.refresh_from_db()
+        self.assertEqual(lease.termination_state, Lease.TerminationState.PENDING)
+        original_dues = lease.rentdue_set.count()
+        refused = f"{notice}/refuser"
+        self.assertEqual(self.tenant_api.post(f"{notice}/accepter", {}, format="json").status_code, 403)
+        self.assertEqual(self.tenant_api.post(refused, {"reason": "Ma demande"}, format="json").status_code, 403)
+        refusal_screen = self.owner_api.get(f"/api/ui/baux/{lease.pk}/conge/refuser").json()
+        refusal_fields = refusal_screen["elements"][0]["fields"]
+        self.assertEqual(refusal_fields[0]["hint"], "Le locataire verra ce message.")
+        self.assertEqual(refusal_fields[1]["fills"], "reason")
+        self.assertEqual(self.owner_api.post(refused, {}, format="json").status_code, 400)
+        response = self.owner_api.post(refused, {"reason": "Date non adaptée"}, format="json")
+        self.assertEqual(response.status_code, 200)
+        lease.refresh_from_db()
+        self.assertEqual((lease.status, lease.termination_state, lease.termination_date),
+                         (Lease.Status.ACTIVE, Lease.TerminationState.REFUSED, None))
+        self.assertGreaterEqual(lease.rentdue_set.count(), original_dues)
+        refused_screen = self.tenant_api.get("/api/ui/mon-contrat").json()
+        refusal_alert = next(node for node in refused_screen["elements"] if node.get("title") == "Congé refusé")
+        self.assertEqual(refusal_alert["action"]["label"], "Donner un nouveau congé")
+
+        second = self.make_lease(open_=True)
+        self.activate(second)
+        second_root = f"/api/baux/{second.pk}/conge"
+        self.assertEqual(self.owner_api.post(second_root, {"departure_date": departure.isoformat()}, format="json").status_code, 200)
+        self.assertEqual(self.owner_api.post(f"{second_root}/accepter", {}, format="json").status_code, 403)
+        tenant_screen = self.tenant_api.get("/api/ui/mon-contrat").json()
+        self.assertEqual(tenant_screen["elements"][0]["title"], "Congé reçu")
+        self.assertEqual(tenant_screen["navigation"]["items"][1]["badge"]["label"], "")
+        controls = [node for node in tenant_screen["elements"] if node.get("type") == "button"]
+        self.assertEqual([node["label"] for node in controls[-2:]], ["Accepter le congé", "Refuser"])
+        self.assertEqual(self.tenant_api.post(f"{second_root}/accepter", {}, format="json").status_code, 200)
+        second.refresh_from_db()
+        self.assertEqual(second.termination_state, Lease.TerminationState.ACCEPTED)
+        property_screen = self.owner_api.get(f"/api/ui/biens/{self.home.pk}").json()
+        self.assertTrue(any(node.get("title") == "Logement disponible" for node in property_screen["elements"]))
+
+        third = self.make_lease(open_=True)
+        self.activate(third)
+        third_root = f"/api/baux/{third.pk}/conge"
+        self.tenant_api.post(third_root, {"departure_date": departure.isoformat()}, format="json")
+        dashboard = self.owner_api.get("/api/ui/tableau-de-bord").json()
+        self.assertIn("Congé à traiter", [node.get("title") for node in dashboard["elements"]])
+        self.assertEqual(dashboard["navigation"]["items"][0]["badge"]["label"], "1")
+        Lease.objects.filter(pk=third.pk).update(termination_requested_at=now() - timedelta(days=8))
+        self.owner_api.get(f"/api/ui/biens/{self.home.pk}/locataires/{self.member.pk}")
+        third.refresh_from_db()
+        self.assertEqual(third.termination_state, Lease.TerminationState.ACCEPTED)
+        self.assertIsNone(third.termination_decided_by)
+        self.assertEqual(third.termination_decision_reason, "Accepté automatiquement")

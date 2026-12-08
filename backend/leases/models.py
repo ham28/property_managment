@@ -14,6 +14,12 @@ class Lease(models.Model):
         ENDED = "ended", "Terminé"
         CANCELLED = "cancelled", "Annulé"
 
+    class TerminationState(models.TextChoices):
+        NONE = "none", "Aucun congé"
+        PENDING = "pending", "En attente"
+        ACCEPTED = "accepted", "Accepté"
+        REFUSED = "refused", "Refusé"
+
     property = models.ForeignKey("properties.Property", models.PROTECT, verbose_name="bien")
     tenant = models.ForeignKey("organizations.OrganizationMembership", models.PROTECT, verbose_name="locataire")
     landlord = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, verbose_name="bailleur")
@@ -26,6 +32,11 @@ class Lease(models.Model):
     terminated_by = models.ForeignKey(settings.AUTH_USER_MODEL, models.SET_NULL, null=True, blank=True,
                                       related_name="+")
     termination_reason = models.TextField(blank=True, default="")
+    termination_state = models.CharField(max_length=8, choices=TerminationState.choices, default=TerminationState.NONE)
+    termination_decided_at = models.DateTimeField(null=True, blank=True)
+    termination_decided_by = models.ForeignKey(settings.AUTH_USER_MODEL, models.SET_NULL, null=True, blank=True,
+                                               related_name="+")
+    termination_decision_reason = models.TextField(blank=True, default="")
     renewed_from = models.ForeignKey("self", models.SET_NULL, null=True, blank=True, related_name="renewals")
     rent_amount = models.PositiveIntegerField("loyer")
     deposit_amount = models.PositiveIntegerField("dépôt de garantie")
