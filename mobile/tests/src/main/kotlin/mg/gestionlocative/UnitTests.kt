@@ -317,6 +317,15 @@ private fun versionSixteen() {
     check(parseFormResult("""{"ok":true,"next":{"type":"back"}}""").next == Action.Back())
 }
 
+private fun fixedTenantTableColumns() {
+    val table = Json.parseToJsonElement("""{"type":"table","columns":["Locataire","Déc 26","Nov 26"],
+        "rows":[{"title":"Mina R.","cells":[{"symbol":"paid"},{"symbol":"late"}]}]}""").jsonObject
+    val (tenant, months) = table.tableColumnLayout()
+    check(tenant == "Locataire" && months == listOf("Déc 26", "Nov 26"))
+    val older = Json.parseToJsonElement("""{"type":"table","columns":["Déc","Nov"],"rows":[]}""").jsonObject
+    check(older.tableColumnLayout() == ("Locataire" to listOf("Déc", "Nov")))
+}
+
 fun main() {
     val tests = listOf("Parseur" to ::parser, "SDUI v1.1 et puces" to ::versionEleven,
         "SDUI v1.2 et listes" to ::versionTwelve, "SDUI v1.3 et checklist" to ::versionThirteen,
@@ -325,9 +334,10 @@ fun main() {
         "SDUI v1.6, photo et navigation" to ::versionSixteen,
         "Montants" to ::money, "Onglet actif" to ::activeTabs, "Déconnexion" to ::logout,
         "Erreurs de formulaire" to ::formErrors, "Cache ETag" to ::etag, "File hors ligne" to ::queue)
-    tests.forEach { (name, run) ->
+    val allTests = tests + ("Colonnes récapitulatives" to ::fixedTenantTableColumns)
+    allTests.forEach { (name, run) ->
         run()
         println("$name — OK")
     }
-    println("${tests.size} tests réussis.")
+    println("${allTests.size} tests réussis.")
 }

@@ -127,6 +127,15 @@ internal fun JsonObject.tableLegend() = objects("legend").mapNotNull { item ->
     item.string("label")?.let { tableMark(item.string("symbol")) to it }
 }
 
+internal fun JsonObject.tableColumnLayout(): Pair<String, List<String>> {
+    val columns = labels("columns")
+    val firstColumn = columns.firstOrNull().orEmpty().ifBlank { "Locataire" }
+    val rows = objects("rows")
+    val firstIsTenant = columns.size > 1 && (columns.first() == "Locataire" ||
+        rows.isNotEmpty() && rows.all { it.objects("cells").size == columns.size - 1 })
+    return if (firstIsTenant) firstColumn to columns.drop(1) else "Locataire" to columns
+}
+
 internal fun Action.Confirm.resolve(accepted: Boolean) = then.takeIf { accepted }
 
 internal fun JsonObject.cardButtons() = objects("buttons").filter {

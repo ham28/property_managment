@@ -74,41 +74,50 @@ internal fun StackedBar(node: JsonObject) {
 
 @Composable
 internal fun DataTable(node: JsonObject, act: (Action?) -> Unit) {
-    val columns = node.labels("columns")
+    val (tenantHeading, headings) = node.tableColumnLayout()
     val rows = node.objects("rows")
-    val firstHeader = columns.size > 1 && rows.any { it.objects("cells").size == columns.size - 1 } &&
-        rows.none { it.objects("cells").size >= columns.size }
-    val headings = if (firstHeader) columns.drop(1) else columns
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Column(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-            val width = 148.dp + 68.dp * headings.size
-            Row(Modifier.width(width).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(if (firstHeader) columns.first() else "Locataire", Modifier.width(148.dp),
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+            Column(Modifier.width(148.dp)) {
+                Text(tenantHeading, Modifier.fillMaxWidth().height(38.dp).wrapContentHeight(Alignment.CenterVertically),
                     style = MaterialTheme.typography.labelMedium)
+                rows.forEach { line ->
+                    val action = line.obj("action")?.action()
+                    Column(Modifier.fillMaxWidth().height(58.dp)
+                        .then(if (action == null) Modifier else Modifier.clickable(
+                            onClickLabel = "Ouvrir la fiche de ${line.string("title").orEmpty()}"
+                        ) { act(action) }).padding(end = 6.dp), verticalArrangement = Arrangement.Center) {
+                        Text(line.string("title").orEmpty(), style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                        line.string("subtitle")?.let {
+                            Text(it, style = MaterialTheme.typography.bodySmall, color = SecondaryText, maxLines = 1)
+                        }
+                    }
+                    HorizontalDivider(color = Border)
+                }
+            }
+            Column(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
+                val width = 68.dp * headings.size
+                Row(Modifier.width(width).height(38.dp), verticalAlignment = Alignment.CenterVertically) {
                 headings.forEach { label ->
                     Box(Modifier.width(68.dp), contentAlignment = Alignment.Center) {
                         Text(label, style = MaterialTheme.typography.labelSmall)
                     }
                 }
-            }
-            rows.forEach { line ->
-                HorizontalDivider(Modifier.width(width), color = Border)
-                val action = line.obj("action")?.action()
-                val target = if (action == null) Modifier else Modifier.clickable { act(action) }
-                val cells = line.objects("cells")
-                Row(Modifier.width(width).then(target).heightIn(min = 48.dp).padding(vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.width(148.dp).padding(end = 6.dp)) {
-                        Text(line.string("title").orEmpty(), style = MaterialTheme.typography.labelMedium)
-                        line.string("subtitle")?.let {
-                            Text(it, style = MaterialTheme.typography.bodySmall, color = SecondaryText)
+                }
+                rows.forEach { line ->
+                    val action = line.obj("action")?.action()
+                    val target = if (action == null) Modifier else Modifier.clickable(
+                        onClickLabel = "Ouvrir la fiche de ${line.string("title").orEmpty()}"
+                    ) { act(action) }
+                    Row(Modifier.width(width).height(58.dp).then(target), verticalAlignment = Alignment.CenterVertically) {
+                        val cells = line.objects("cells")
+                        headings.indices.forEach { index ->
+                            Box(Modifier.width(68.dp), contentAlignment = Alignment.Center) {
+                                Mark(tableMark(cells.getOrNull(index)?.string("symbol")))
+                            }
                         }
                     }
-                    headings.indices.forEach { index ->
-                        Box(Modifier.width(68.dp), contentAlignment = Alignment.Center) {
-                            Mark(tableMark(cells.getOrNull(index)?.string("symbol")))
-                        }
-                    }
+                    HorizontalDivider(color = Border)
                 }
             }
         }
