@@ -19,6 +19,8 @@ python manage.py test
 ```
 La clé secrète se lit dans une variable d'environnement (voir `config/settings.py`) : à définir en production.
 
+En développement (`DJANGO_DEBUG=1`), `DJANGO_FAKE_TODAY=AAAA-MM-JJ` simule la date utilisée pour les échéances, retards et dates de contrat. Cette variable est ignorée hors du mode debug.
+
 ## Mobile
 L'application est **connectée au serveur réel par défaut**. L'URL de l'API provient d'une source unique, la propriété Gradle `baseUrl` (jamais en dur dans le code Kotlin) :
 - `debug` : `http://10.0.2.2:8000/` par défaut.

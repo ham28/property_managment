@@ -89,3 +89,6 @@ Icône : + chart.
 Champs (form.fields) : pattern (expression régulière appliquée à la valeur sans espaces superflus) et pattern_message (texte d'erreur), vérifiés par le client avant l'envoi et toujours par le serveur ; strip_spaces:true retire les espaces avant vérification et envoi.
 photo_picker : upload {"endpoint","method"} : dès que la photo est choisie, le client l'envoie tout de suite (multipart, champ « file ») et garde l'aperçu ; preview_url : aperçu fourni par le serveur au retour sur l'écran. La clé n'est plus envoyée avec le formulaire.
 Actions : navigate accepte "reset":true (vide la pile et affiche target comme écran racine) ; back accepte "count":n (revient de n écrans).
+
+## Ajouts v1.7
+table : la première colonne (nom + sous-titre) reste fixe à gauche ; les autres colonnes (et leur en-tête) défilent horizontalement ensemble. L'ordre des colonnes est celui envoyé par le serveur.
