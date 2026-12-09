@@ -3,7 +3,7 @@ from collections import defaultdict
 from datetime import date, timedelta
 from urllib.parse import urlencode
 
-from django.db.models import F
+from django.db.models import F, Sum
 
 from leases.lifecycle import LIVE, SIGNED, add_months
 from leases.models import Lease
@@ -60,6 +60,16 @@ def months_to(today):
     return [add_months(today.replace(day=1), -offset) for offset in range(12)]
 
 
+def month_label(period):
+    month = date.fromisoformat(f"{period}-01")
+    return f"{MONTHS[month.month - 1].rstrip('.')} {month:%y}"
+
+
+def future_periods(dues, today):
+    current = f"{today:%Y-%m}"
+    return sorted({due.period for due in dues if due.period > current and (due.paid or due.pending)}, reverse=True)
+
+
 def percent(paid, expected):
     return min(100, 100 * paid // expected) if expected else 0
 
@@ -73,9 +83,13 @@ def month_statistics(dues, months, today):
     for due in dues:
         by_period[due.period].append(due)
     current = by_period[f"{today:%Y-%m}"]
-    paid, expected = amount(due for due in current if due.paid), amount(current)
+    confirmed = Payment.objects.filter(
+        rent_due_id__in=[due.pk for due in dues], status=Payment.Status.CONFIRMED,
+        decided_at__year=today.year, decided_at__month=today.month,
+    ).aggregate(total=Sum("amount", default=0))["total"]
+    expected = amount(current)
     late = [due for due in dues if due_status(due, today) == "retard"]
-    summary = card("Encaissé ce mois", amount=montant(paid), progress={"value": percent(paid, expected)},
+    summary = card("Encaissé ce mois", amount=montant(confirmed), progress={"value": percent(confirmed, expected)},
                    lines=[f"sur {montant(expected)} attendus",
                           f"En retard : {len(late)} loyers · {montant(amount(late))}" if late else "Aucun retard"],
                    tone="error" if late else "success")
@@ -134,7 +148,7 @@ def tenant_card(row, batches, today, *, validation=False):
     if validation:
         state, due = "valider", pending
     label, tone, _ = STATES[state]
-    lines, buttons = [], None
+    lines, buttons, action = [], None, navigate(tenant_path(lease))
     if due:
         lines.append(f"{montant(due.amount)} · échéance le {date_fr(due.due_date)[:5]}")
     if state == "retard":
@@ -150,8 +164,9 @@ def tenant_card(row, batches, today, *, validation=False):
     elif state == "valider" and due.pk in batches:
         details, buttons = payment_actions(batches[due.pk])
         lines.extend(details)
+        action = navigate(f"paiements/{batches[due.pk][0].pk}")
     return card(account.full_name, subtitle=lease.property.name, badge={"label": label, "tone": tone},
-                lines=lines, buttons=buttons, action=navigate(tenant_path(lease)))
+                lines=lines, buttons=buttons, action=action)
 
 
 def todo_alerts(account, leases, today):
@@ -256,7 +271,7 @@ def recap_screen(request):
     today = current_day()
     leases, dues = leased_homes(request.user, today)
     months = months_to(today)
-    periods = [f"{month:%Y-%m}" for month in months]
+    periods = future_periods(dues, today) + [f"{month:%Y-%m}" for month in months]
     cells = defaultdict(dict)
     for due in dues:
         if due.period in periods:
@@ -274,11 +289,11 @@ def recap_screen(request):
                                   {"symbol": cells[key].get(period, "none")} for period in periods
                               ]})
     return dashboard_page([
-        {"type": "table", "columns": ["Locataire", *[f"{MONTHS[month.month - 1].rstrip('.')} {month:%y}" for month in months]],
+        {"type": "table", "columns": ["Locataire", *[month_label(period) for period in periods]],
          "rows": sorted(rows.values(), key=lambda row: (row["title"].casefold(), row["subtitle"].casefold())),
          "legend": [
              {"symbol": "paid", "label": "Payé"}, {"symbol": "pending", "label": "À valider"},
-             {"symbol": "late", "label": "En retard"}, {"symbol": "none", "label": "Hors contrat ou à venir"},
+             {"symbol": "late", "label": "En retard"}, {"symbol": "none", "label": "Aucun paiement"},
          ]},
         text("Touchez un nom pour ouvrir la fiche du locataire."),
     ], today, recap=True)

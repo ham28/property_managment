@@ -1,9 +1,9 @@
-from datetime import date
+from datetime import date, datetime
 from unittest.mock import patch
 from uuid import uuid4
 
 from django.test import TestCase
-from django.utils.timezone import now
+from django.utils.timezone import make_aware, now
 
 from accounts.models import Account
 from leases.models import Lease
@@ -47,8 +47,10 @@ class DashboardTests(TestCase):
         def due(lease, day, amount, status=None, batch=None):
             result = RentDue.objects.create(lease=lease, period=f"{day:%Y-%m}", due_date=day, amount=amount)
             if status:
+                decided = make_aware(datetime(day.year, day.month, day.day, 12)) \
+                    if status == Payment.Status.CONFIRMED else None
                 Payment.objects.create(rent_due=result, amount=amount, method="Virement", status=status, batch=batch,
-                                       declared_by=lease.tenant.account)
+                                       decided_at=decided, declared_by=lease.tenant.account)
             return result
 
         due(cls.alpha, date(2026, 11, 5), 200)
@@ -105,6 +107,17 @@ class DashboardTests(TestCase):
                          [("Payé", 1, "success"), ("À valider", 1, "warning"), ("À payer", 1, "neutral"),
                           ("En retard", 1, "error")])
 
+    def test_collected_sums_all_months_accepted_this_month(self):
+        accepted = make_aware(datetime(2026, 12, 8, 12))
+        for month in (1, 2):
+            due = RentDue.objects.create(lease=self.alpha, period=f"2027-{month:02d}",
+                                         due_date=date(2027, month, 5), amount=300)
+            Payment.objects.create(rent_due=due, amount=300, method="Virement", status=Payment.Status.CONFIRMED,
+                                   decided_at=accepted, declared_by=self.alpha.tenant.account)
+        collected = self.by_type("card")
+        self.assertEqual(collected["amount"], "1 100 Ar")
+        self.assertEqual(collected["progress"]["value"], 91)
+
     def test_filters_sorts_and_payment_actions(self):
         self.assertEqual(self.titles(), ["Ana Rabe", "Bina Raja", "Céline Raso", "Dina Rakoto"])
         cases = {
@@ -160,11 +173,13 @@ class DashboardTests(TestCase):
         self.assertEqual(fiche["navigation"]["active"], ROOT)
         self.assertEqual(fiche["subtitle"], "Studio Z · 0347000001")
         items = fiche["elements"]
-        self.assertEqual([node["type"] for node in items], ["alert", "row", "card", "card", "progress", "text", "card", "card"])
+        self.assertEqual([node["type"] for node in items],
+                         ["alert", "row", "card", "card", "progress", "text", "card", "card", "button"])
         self.assertEqual([node["title"] for node in items[2:4]], ["Dossier", "Contrat"])
         self.assertEqual(items[2]["buttons"][0]["label"], "Examiner le dossier")
         self.assertEqual(items[1]["children"][1]["action"], {"type": "sms", "phone": "0347000001"})
         self.assertEqual(items[5]["value"], "Historique des paiements")
+        self.assertEqual(items[-1]["action"]["target"], f"/api/ui/baux/{self.alpha.pk}/historique/pdf")
         TenantProfile.objects.filter(membership=self.alpha.tenant).update(status=TenantProfile.Status.VALIDATED)
         items = self.api.get(path).json()["elements"]
         self.assertEqual([node["title"] for node in items[2:4]], ["Contrat", "Dossier"])

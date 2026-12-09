@@ -10,7 +10,7 @@ from ui.workflow import command_button, link, page, submission
 
 from .access import draft_lease, eligible_tenants, party_lease, party_leases, party_role
 from .contract import TITLE, contract_blocks, contract_subtitle
-from .lifecycle import SIGNED, add_months, can_renew, current_contract, lease_alert, lease_period, refresh_lease_statuses, status_badge
+from .lifecycle import SIGNED, add_months, can_renew, current_contract, lease_alert, lease_period, refresh_lease_statuses, status_badge, termination_card
 from .models import Lease, LeaseSignature
 from .snapshot import clause_lines, contract_data
 from .views import check_signature, current_document
@@ -144,6 +144,8 @@ def tenant_contract(request):
     if lease:
         if banner := lease_alert(lease, today, request.user):
             elements.insert(0, banner)
+        if details := termination_card(lease):
+            elements.insert(1, details)
         elements.extend(notice_response_controls(lease, request.user))
         if lease.status == Lease.Status.ACTIVE:
             elements.append(link("Donner congé", f"baux/{lease.pk}/conge", "danger_outline"))

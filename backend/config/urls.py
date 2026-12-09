@@ -27,6 +27,10 @@ urlpatterns = [
     path("api/loyers/declarer", payments.declare),
     path("api/paiements/<int:payment_id>/confirmer", payments.confirm_payment),
     path("api/paiements/<int:payment_id>/rejeter", payments.reject_payment),
+    path("api/paiements/<int:payment_id>/accepter", payments.accept_payment),
+    path("api/paiements/<int:payment_id>/refuser", payments.refuse_payment),
+    path("api/paiements/<int:payment_id>/accepter-tout", payments.accept_batch),
+    path("api/paiements/<int:payment_id>/refuser-tout", payments.refuse_batch),
     path("api/paiements/<int:payment_id>/justificatif", payments.proof_photo),
     path("api/properties/<int:property_id>/leases", leases.create),
     path("api/leases/<int:lease_id>", leases.update),
@@ -48,4 +52,5 @@ urlpatterns = [
     path("api/baux/<int:lease_id>/conge/refuser", leases.refuse_notice),
     path("api/baux/<int:lease_id>/renouveler", leases.renew),
     path("api/baux/<int:lease_id>/terminer", leases.finish),
+    path("api/baux/<int:lease_id>/historique/pdf", payments.history_pdf),
 ]

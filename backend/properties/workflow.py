@@ -6,7 +6,7 @@ from django.shortcuts import get_object_or_404
 from django.utils.timezone import now
 
 from leases.models import Lease
-from leases.lifecycle import LIVE, can_renew, current_contract, lease_alert, lease_period, refresh_lease_statuses, status_badge
+from leases.lifecycle import LIVE, can_renew, current_contract, lease_alert, lease_period, refresh_lease_statuses, status_badge, termination_card
 from leases.screens import ending_actions, notice_response_controls
 from organizations.access import (
     active_tenants, get_or_create_default_organization, is_tenant, owned_organization, owned_organizations, owned_property,
@@ -151,6 +151,8 @@ def property_tenant_screen(request, property_id, membership_id):
                 action = command_button("Renouveler le contrat", f"baux/{lease.pk}/renouveler")
                 banner["action"] = {**action["action"], "label": action["label"]}
             elements.append(banner)
+        if details := termination_card(lease):
+            elements.append(details)
         elements.extend(notice_response_controls(lease, request.user))
     elements.append({"type": "row", "children": [
         button("Appeler", {"type": "call", "phone": phone}, "secondary"),

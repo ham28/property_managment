@@ -419,13 +419,15 @@ class WorkflowTests(TestCase):
         tenant = self.tenant_api.get(tenant_path).json()
         self.assertEqual(owner["navigation"]["active"], "/api/ui/tableau-de-bord")
         self.assertEqual(tenant["navigation"]["active"], "/api/ui/mon-loyer")
-        contact, contract, dossier, progress, heading, *dues = owner["elements"]
+        contact, contract, dossier, progress, heading, *rest = owner["elements"]
+        *dues, export = rest
         self.assertEqual([btn["action"]["type"] for btn in contact["children"]], ["call", "sms"])
         self.assertEqual(dossier["title"], "Dossier")
         self.assertEqual(contract["buttons"][0]["action"]["target"], f"/api/ui/baux/{self.lease.pk}/apercu")
         self.assertEqual(heading["value"], "Historique des paiements")
         self.assertEqual(progress, {"type": "progress", "value": 20, "label": "1 mois payé sur 5"})
-        self.assertEqual(tenant["elements"], [progress, *dues])
+        self.assertEqual(tenant["elements"], [progress, *dues, export])
+        self.assertEqual(export["action"]["target"], f"/api/ui/baux/{self.lease.pk}/historique/pdf")
         self.assertEqual([due["badge"]["label"] for due in dues],
                          ["Payé", "À valider", "En retard", "Refusé", "À venir"])
         self.assertEqual(dues[0]["lines"], [f"Payé le {date_fr(localdate())[:5]} · Virement"])
@@ -447,3 +449,102 @@ class WorkflowTests(TestCase):
                          f"/api/ui/biens/{self.other_item.pk}/contrat/nouveau?locataire={self.lease.tenant_id}")
         self.assertEqual(self.tenant_api.get("/api/ui/mon-loyer/historique").json()["elements"][0]["value"],
                          "Aucun contrat pour le moment.")
+
+    def extra_due(self, offset):
+        day = self.due.due_date + timedelta(days=offset)
+        return RentDue.objects.create(lease=self.lease, period=day.strftime("%Y-%m"), due_date=day, amount=500)
+
+    def declare(self, dues):
+        return self.post(self.tenant_api, "loyers/declarer",
+                         {"months": [due.pk for due in dues], "method": "Virement", "reference": "AB123"})
+
+    def test_payment_fiche_and_single_month_decisions(self):
+        dues = [self.due, self.extra_due(40), self.extra_due(80)]
+        self.assertEqual(self.declare(dues).status_code, 200)
+        rows = [Payment.objects.get(rent_due=due) for due in dues]
+        url = f"/api/ui/paiements/{rows[0].pk}"
+        fiche = self.owner_api.get(url).json()
+        self.assertEqual(fiche["screen"], "paiement")
+        self.assertEqual(fiche["navigation"]["active"], "/api/ui/tableau-de-bord")
+        header, *months = fiche["elements"][:-2]
+        self.assertEqual((header["title"], header["subtitle"]), (self.tenant.full_name, self.item.name))
+        self.assertIn("Référence : AB123", header["lines"])
+        self.assertEqual([node["badge"]["label"] for node in months], ["À valider"] * 3)
+        self.assertEqual([button["label"] for button in months[0]["buttons"]], ["Accepter", "Refuser"])
+        self.assertEqual(fiche["elements"][-2]["label"], "Tout accepter")
+        self.assertEqual(fiche["elements"][-1]["label"], "Tout refuser")
+        for account in (self.other_owner, self.other_tenant):
+            self.assertEqual(client_for(account).get(url).status_code, 404)
+        self.assertEqual([node["badge"]["label"] for node in self.tenant_api.get(url).json()["elements"][1:]],
+                         ["À valider"] * 3)
+        first, second, third = rows
+        self.assertEqual(self.post(self.owner_api, f"paiements/{first.pk}/accepter").status_code, 200)
+        self.assertIn("reject_reason", self.post(self.owner_api, f"paiements/{second.pk}/refuser").json()["errors"])
+        self.assertEqual(self.post(self.owner_api, f"paiements/{second.pk}/refuser",
+                                   {"reason": "Montant incorrect"}).status_code, 200)
+        first.refresh_from_db()
+        second.refresh_from_db()
+        third.refresh_from_db()
+        self.assertEqual((first.status, second.status, third.status),
+                         (Payment.Status.CONFIRMED, Payment.Status.REJECTED, Payment.Status.DECLARED))
+        self.assertEqual(second.reject_reason, "Montant incorrect")
+        refreshed = self.tenant_api.get(url).json()["elements"]
+        self.assertEqual([node["badge"]["label"] for node in refreshed[1:]], ["Payé", "Refusé", "À valider"])
+
+    def test_payment_batch_routes_decide_remaining_months(self):
+        first, second = self.due, self.extra_due(40)
+        self.assertEqual(self.declare([first, second]).status_code, 200)
+        root = Payment.objects.get(rent_due=first)
+        self.assertEqual(self.post(self.owner_api, f"paiements/{root.pk}/accepter-tout").status_code, 200)
+        self.assertEqual(Payment.objects.filter(status=Payment.Status.CONFIRMED).count(), 2)
+        third, fourth = self.extra_due(80), self.extra_due(120)
+        self.assertEqual(self.declare([third, fourth]).status_code, 200)
+        root = Payment.objects.get(rent_due=third)
+        self.assertIn("reject_reason", self.post(self.owner_api, f"paiements/{root.pk}/refuser-tout").json()["errors"])
+        self.assertEqual(self.post(self.owner_api, f"paiements/{root.pk}/refuser-tout",
+                                   {"reason": "Paiement non reçu"}).status_code, 200)
+        self.assertEqual(Payment.objects.filter(status=Payment.Status.REJECTED).count(), 2)
+
+    def test_refusal_screen_targets_one_month_or_remaining(self):
+        first, second = self.due, self.extra_due(40)
+        self.assertEqual(self.declare([first, second]).status_code, 200)
+        row = Payment.objects.get(rent_due=first)
+        single = self.owner_api.get(f"/api/ui/paiements/{row.pk}/refuser?mois={row.pk}").json()
+        self.assertEqual(single["elements"][-1]["submit"]["endpoint"], f"/api/paiements/{row.pk}/refuser")
+        self.assertEqual(single["elements"][-1]["submit"]["label"], "Refuser le paiement")
+        batch = self.owner_api.get(f"/api/ui/paiements/{row.pk}/refuser").json()
+        self.assertEqual(batch["elements"][-1]["submit"]["endpoint"], f"/api/paiements/{row.pk}/refuser-tout")
+        self.assertEqual(batch["elements"][-1]["submit"]["label"], "Refuser les mois restants")
+
+    def test_payment_history_pdf_is_private(self):
+        Payment.objects.create(rent_due=self.due, amount=500, method="Virement", declared_by=self.tenant,
+                               status=Payment.Status.CONFIRMED, decided_at=now())
+        url = f"/api/baux/{self.lease.pk}/historique/pdf"
+        response = self.owner_api.get(url)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Content-Type"], "application/pdf")
+        self.assertEqual(response["Cache-Control"], "private, no-store")
+        self.assertTrue(b"".join(response.streaming_content).startswith(b"%PDF"))
+        response.close()
+        self.assertEqual(self.tenant_api.get(url).status_code, 200)
+        self.assertEqual(client_for(self.other_owner).get(url).status_code, 404)
+        viewer = self.owner_api.get(f"/api/ui/baux/{self.lease.pk}/historique/pdf").json()
+        self.assertEqual(viewer["elements"][0]["type"], "pdf_viewer")
+        self.assertTrue(viewer["elements"][0]["exportable"])
+
+    def test_history_progress_and_delay_labels_agree_with_count(self):
+        year, month = map(int, self.due.period.split("-"))
+        period = f"{year - (month == 1):04d}-{month - 1 or 12:02d}"
+        RentDue.objects.create(lease=self.lease, period=period, due_date=localdate() - timedelta(days=1), amount=500)
+        history = self.tenant_api.get("/api/ui/mon-loyer/historique").json()["elements"]
+        self.assertEqual(history[0]["label"], "0 mois payés sur 2")
+        self.assertEqual([node["lines"] for node in history[1:3]], [["3 jours de retard"], ["1 jour de retard"]])
+        Payment.objects.create(rent_due=self.due, amount=500, method="Espèces", declared_by=self.tenant,
+                               status=Payment.Status.CONFIRMED, decided_at=now())
+        history = self.tenant_api.get("/api/ui/mon-loyer/historique").json()["elements"]
+        self.assertEqual(history[0]["label"], "1 mois payé sur 2")
+        Payment.objects.create(rent_due=RentDue.objects.get(lease=self.lease, period=period), amount=500,
+                               method="Espèces", declared_by=self.tenant, status=Payment.Status.CONFIRMED,
+                               decided_at=now())
+        history = self.tenant_api.get("/api/ui/mon-loyer/historique").json()["elements"]
+        self.assertEqual(history[0]["label"], "2 mois payés sur 2")

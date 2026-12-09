@@ -17,6 +17,7 @@ from organizations.models import Organization, OrganizationMembership, TenantPro
 from payments.models import Payment
 from payments.services import ensure_rent_dues
 from properties.models import Property
+from ui.format import date_fr
 from ui.test_workflow import client_for
 
 
@@ -277,3 +278,65 @@ class ContractAndDossierTests(TestCase):
         self.assertEqual(third.termination_state, Lease.TerminationState.ACCEPTED)
         self.assertIsNone(third.termination_decided_by)
         self.assertEqual(third.termination_decision_reason, "Accepté automatiquement")
+
+    def test_notice_details_card_follows_banner(self):
+        self.profile.status = TenantProfile.Status.VALIDATED
+        self.profile.save(update_fields=["status"])
+        lease = self.make_lease(open_=True)
+        self.activate(lease)
+        for client, path in ((self.owner_api, self.fiche), (self.tenant_api, "/api/ui/mon-contrat")):
+            self.assertNotIn("Détails du congé", [node.get("title") for node in client.get(path).json()["elements"]])
+        departure = add_months(self.today, 3)
+        body = {"departure_date": departure.isoformat(), "reason": "Déménagement"}
+        self.assertEqual(self.tenant_api.post(f"/api/baux/{lease.pk}/conge", body, format="json").status_code, 200)
+        lines = ["Congé donné par : Le locataire",
+                 f"Demande déposée le : {date_fr(self.today)}",
+                 f"Date de départ : {date_fr(departure)}",
+                 f"Acceptation automatique le : {date_fr(self.today + timedelta(days=7))}",
+                 "Motif du départ : Déménagement"]
+        tenant_screen = self.tenant_api.get("/api/ui/mon-contrat").json()["elements"]
+        self.assertEqual(tenant_screen[0]["title"], "Congé en attente de réponse")
+        self.assertEqual((tenant_screen[1]["title"], tenant_screen[1]["badge"], tenant_screen[1]["lines"]),
+                         ("Détails du congé", {"label": "En attente de réponse", "tone": "warning"}, lines))
+        owner_screen = self.owner_api.get(self.fiche).json()["elements"]
+        self.assertEqual(owner_screen[0]["title"], "Congé reçu")
+        self.assertEqual(owner_screen[1], tenant_screen[1])
+        self.assertEqual(self.owner_api.post(f"/api/baux/{lease.pk}/conge/accepter", {}, format="json").status_code, 200)
+        accepted = next(node for node in self.owner_api.get(self.fiche).json()["elements"]
+                        if node.get("title") == "Détails du congé")
+        self.assertEqual(accepted["badge"], {"label": "Accepté", "tone": "success"})
+        self.assertEqual(accepted["lines"][-1], f"Décision : Le propriétaire le {date_fr(self.today)}")
+
+    def test_property_availability_badges(self):
+        empty = Property.objects.create(organization=self.home.organization, name="Studio libre",
+                                        kind=Property.Kind.HOUSE, address="Analakely", rent_amount=400, due_day=5)
+        free = {"label": "Disponible", "tone": "success"}
+        screen = self.owner_api.get(f"/api/ui/biens/{empty.pk}").json()["elements"]
+        self.assertEqual((screen[0]["title"], screen[0]["badge"]), ("Disponible", free))
+        listing = self.owner_api.get("/api/ui/biens").json()["elements"][0]["items"]
+        self.assertEqual(next(node for node in listing if node["title"] == "Studio libre")["badge"], free)
+
+    def test_property_available_from_badge_after_accepted_notice(self):
+        self.profile.status = TenantProfile.Status.VALIDATED
+        self.profile.save(update_fields=["status"])
+        lease = self.make_lease(open_=True)
+        self.activate(lease)
+        departure = add_months(self.today, 3)
+        self.tenant_api.post(f"/api/baux/{lease.pk}/conge", {"departure_date": departure.isoformat()}, format="json")
+        self.owner_api.post(f"/api/baux/{lease.pk}/conge/accepter", {}, format="json")
+        badge = {"label": f"Disponible dès le {date_fr(departure)}", "tone": "success"}
+        screen = self.owner_api.get(f"/api/ui/biens/{self.home.pk}").json()["elements"]
+        self.assertEqual((screen[0]["title"], screen[0]["badge"]), ("Logement disponible", badge))
+        listing = self.owner_api.get("/api/ui/biens").json()["elements"][0]["items"]
+        self.assertEqual(next(node for node in listing if node["title"] == self.home.name)["badge"], badge)
+
+    def test_contract_form_preselects_tenant(self):
+        OrganizationMembership.objects.create(
+            organization=self.home.organization, account=self.other_tenant,
+            role=OrganizationMembership.Role.TENANT, joined_at=now(),
+            invited_name=self.other_tenant.full_name, invited_phone=self.other_tenant.phone)
+        url = f"/api/ui/biens/{self.home.pk}/contrat/nouveau"
+        selected = self.owner_api.get(f"{url}?locataire={self.member.pk}").json()["elements"][-1]["fields"]
+        self.assertEqual(next(field for field in selected if field["key"] == "tenant")["value"], self.member.pk)
+        default = self.owner_api.get(url).json()["elements"][-1]["fields"]
+        self.assertIsNone(next(field for field in default if field["key"] == "tenant").get("value"))

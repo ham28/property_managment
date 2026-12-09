@@ -1,22 +1,24 @@
 from config.time import today as current_day
+from io import BytesIO
 import json
 from uuid import uuid4
 
 from django import forms
 from django.db import transaction
 from django.db.models import Exists, F, OuterRef, Q, Subquery
+from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404
 from django.utils.timezone import localdate, now
 from rest_framework.exceptions import PermissionDenied
 
-from leases.access import party_leases
+from leases.access import party_lease, party_leases
 from leases.lifecycle import LIVE, current_contract, lease_alert, lease_period, refresh_lease_statuses
 from leases.screens import notice_response_controls
 from leases.models import Lease
 from organizations.access import is_tenant, owned_leases, tenant_leases
 from organizations.dossier import Status as ProfileStatus, pending_alert, tenant_profile
 from organizations.models import TenantProfile
-from ui.elements import alert, card, checklist, chips, field, list_, progress, text
+from ui.elements import alert, button, card, checklist, chips, field, list_, pdf_viewer, progress, text
 from ui.elements import link as inline_link
 from ui.format import date_fr, datetime_fr, mois_annee, mois_fr, montant
 from ui.inputs import REFERENCE, MoneyField, PatternField
@@ -24,6 +26,7 @@ from ui.registry import screen
 from ui.workflow import DASHBOARD, command_button, endpoint, form_errors, image_file, invalid, link, navigate, page, photo, submission, success
 
 from .models import Payment, PaymentEvent, RentDue
+from .pdf import payment_history_pdf
 from .services import RentDueState, ensure_rent_dues
 
 
@@ -67,6 +70,7 @@ def annotated_dues(leases):
         pending=Exists(payments.filter(status=Payment.Status.DECLARED)),
         latest_status=Subquery(payments.order_by("-declared_at", "-pk").values("status")[:1]),
         latest_reason=Subquery(payments.order_by("-declared_at", "-pk").values("reject_reason")[:1]),
+        latest_id=Subquery(payments.order_by("-declared_at", "-pk").values("pk")[:1]),
     )
 
 
@@ -186,7 +190,9 @@ def due_history(lease, *, heading=None):
             lines.append(f"{days} {'jour' if days == 1 else 'jours'} de retard")
         badge = tenant_badge(due, today) if due.paid or not due.pending else {"label": "À valider", "tone": "warning"}
         elements.append(card(f"{mois_annee(due.period)} · {montant(due.amount)}", badge=badge,
-                             lines=lines or None, tone="error" if rejected(due) else None))
+                             lines=lines or None, tone="error" if rejected(due) else None,
+                             action=navigate(f"paiements/{due.latest_id}") if due.latest_id else None))
+    elements.append(link("Exporter en PDF", f"baux/{lease.pk}/historique/pdf", "secondary"))
     return elements
 
 
@@ -278,8 +284,18 @@ def navigation_badge(account, target):
 
 @screen("paiements/<int:payment_id>/refuser")
 def review_screen(request, payment_id):
-    payment = get_object_or_404(owned_payments(request.user), pk=payment_id, status=Payment.Status.DECLARED)
-    first, period, _, lines = payment_summary(list(owned_payments(request.user).filter(pk__in=batch_rows(payment))))
+    payment = get_object_or_404(owned_payments(request.user), pk=payment_id)
+    month = request.query_params.get("mois", "")
+    if month.isdigit():
+        target = get_object_or_404(owned_payments(request.user), pk=int(month), status=Payment.Status.DECLARED)
+        rows = owned_payments(request.user).filter(pk=target.pk)
+        path, label = f"paiements/{target.pk}/refuser", "Refuser le paiement"
+    else:
+        rows = owned_payments(request.user).filter(pk__in=batch_rows(payment), status=Payment.Status.DECLARED)
+        if not rows.exists():
+            raise Http404
+        path, label = f"paiements/{payment.pk}/refuser-tout", "Refuser les mois restants"
+    first, period, _, lines = payment_summary(list(rows.select_related("rent_due", "declared_by")))
     return page("refus_paiement", "Refuser le paiement", [
         card(f"{first.declared_by.full_name} · {period}", lines=lines,
              image_url=f"/api/paiements/{first.pk}/justificatif" if first.proof else None),
@@ -287,7 +303,7 @@ def review_screen(request, payment_id):
             field("reason", "Motif", "textarea", True, placeholder="Expliquez pourquoi…",
                   hint="Le locataire verra ce message."),
             chips("reason", ["Montant incorrect", "Paiement non reçu", "Preuve illisible"]),
-        ], f"paiements/{payment.pk}/rejeter", label="Refuser le paiement", tone="danger", cancel=True),
+        ], path, label=label, tone="danger", cancel=True),
     ], active=DASHBOARD)
 
 
@@ -306,6 +322,25 @@ def history_screen(request, lease_id):
             f"Montant · {montant(event.payment.amount)}", *([event.note] if event.note else []),
         ]) for event in events], "Aucun événement."),
     ], tenant=tenant, active="mon-loyer" if tenant else DASHBOARD)
+
+
+@endpoint("GET")
+def history_pdf(request, lease_id):
+    lease = party_lease(request.user, lease_id)
+    response = FileResponse(BytesIO(payment_history_pdf(lease, current_day(), now())), content_type="application/pdf",
+                            filename=f"historique-paiements-{lease.pk}.pdf")
+    response["Cache-Control"] = "private, no-store"
+    return response
+
+
+@screen("baux/<int:lease_id>/historique/pdf")
+def history_pdf_screen(request, lease_id):
+    lease = party_lease(request.user, lease_id)
+    tenant = is_tenant(request.user)
+    return page("paiements_pdf", "Historique en PDF", [
+        pdf_viewer(f"/api/baux/{lease.pk}/historique/pdf", f"historique-paiements-{lease.pk}.pdf", exportable=True),
+    ], tenant=tenant, active="mon-loyer" if tenant else DASHBOARD,
+        subtitle=f"{lease.property.name} · {lease.tenant.account.full_name}")
 
 
 def selected_months(request):
@@ -360,8 +395,7 @@ def declare(request):
     return success("Paiement déclaré.", "mon-loyer")
 
 
-def decide(account, payment, status, reason=""):
-    rows = batch_rows(payment)
+def decide(account, rows, status, reason=""):
     ids = list(rows.values_list("pk", flat=True))
     owned_ids = owned_payments(account).filter(pk__in=ids).values("pk")
     allowed = Payment.objects.filter(pk__in=owned_ids, status=Payment.Status.DECLARED)
@@ -378,24 +412,113 @@ def decide(account, payment, status, reason=""):
     return success("Paiement refusé.", DASHBOARD)
 
 
+def rejection_reason(request):
+    bound = RejectionForm({"reject_reason": request.data.get("reason", request.data.get("reject_reason"))})
+    if not bound.is_valid():
+        key = "reason" if "reason" in request.data else "reject_reason"
+        return None, invalid({key: bound.errors["reject_reason"][0]})
+    return bound.cleaned_data["reject_reason"], None
+
+
+def party_payment(account, payment_id):
+    payments = Payment.objects.filter(rent_due__lease__in=party_leases(account)).select_related(
+        "rent_due__lease__property", "rent_due__lease__tenant__account", "declared_by",
+    )
+    return get_object_or_404(payments, pk=payment_id)
+
+
+def batch_payments(payment):
+    rows = Payment.objects.filter(batch=payment.batch) if payment.batch else Payment.objects.filter(pk=payment.pk)
+    return rows.select_related("rent_due", "decided_by").order_by("rent_due__due_date", "pk")
+
+
+def payment_state(payment):
+    return {
+        Payment.Status.CONFIRMED: ("Payé", "success"),
+        Payment.Status.DECLARED: ("À valider", "warning"),
+        Payment.Status.REJECTED: ("Refusé", "error"),
+    }[payment.status]
+
+
+@screen("paiements/<int:payment_id>")
+def payment_screen(request, payment_id):
+    payment = party_payment(request.user, payment_id)
+    tenant = is_tenant(request.user)
+    owner = not tenant and owned_payments(request.user).filter(pk=payment.pk).exists()
+    rows = list(batch_payments(payment))
+    elements = [card(payment.declared_by.full_name, subtitle=payment.rent_due.lease.property.name,
+        lines=[f"Déclaré le {date_fr(localdate(payment.declared_at))} · {payment.method}",
+               f"Total : {montant(sum(row.amount for row in rows))}"]
+              + ([f"Référence : {payment.reference}"] if payment.reference else []),
+        image_url=f"/api/paiements/{payment.pk}/justificatif" if payment.proof else None)]
+    pending = [row for row in rows if row.status == Payment.Status.DECLARED]
+    for row in rows:
+        label, tone = payment_state(row)
+        lines = [f"Décidé le {date_fr(localdate(row.decided_at))}"] if row.decided_at else []
+        if row.status == Payment.Status.REJECTED and row.reject_reason:
+            lines.append(f"Motif : {row.reject_reason}")
+        buttons = [command_button("Accepter", f"paiements/{row.pk}/accepter", message=(
+                       f"Accepter le paiement de {mois_annee(row.rent_due.period)} ({montant(row.amount)}) ?")),
+                   link("Refuser", f"paiements/{row.pk}/refuser?mois={row.pk}", "danger_outline")] \
+            if owner and row.status == Payment.Status.DECLARED else None
+        elements.append(card(f"{mois_annee(row.rent_due.period)} · {montant(row.amount)}",
+                             badge={"label": label, "tone": tone}, lines=lines or None, buttons=buttons,
+                             tone="error" if row.status == Payment.Status.REJECTED else None))
+    if owner and pending:
+        elements.extend([
+            command_button("Tout accepter", f"paiements/{payment.pk}/accepter-tout", message=(
+                f"Accepter les {len(pending)} mois en attente ({montant(sum(row.amount for row in pending))}) ?")),
+            link("Tout refuser", f"paiements/{payment.pk}/refuser", "danger_outline"),
+        ])
+    return page("paiement", "Détail du paiement", elements, tenant=tenant,
+                active="mon-loyer" if tenant else DASHBOARD)
+
+
 @endpoint("POST")
 def confirm_payment(request, payment_id):
     payment = get_object_or_404(owned_payments(request.user), pk=payment_id)
-    return decide(request.user, payment, Payment.Status.CONFIRMED)
+    return decide(request.user, batch_rows(payment), Payment.Status.CONFIRMED)
 
 
 @endpoint("POST")
 def reject_payment(request, payment_id):
     payment = get_object_or_404(owned_payments(request.user), pk=payment_id)
-    bound = RejectionForm({"reject_reason": request.data.get("reason", request.data.get("reject_reason"))})
-    if not bound.is_valid():
-        if "reason" in request.data:
-            return invalid({"reason": bound.errors["reject_reason"][0]})
-        return form_errors(bound)
-    return decide(request.user, payment, Payment.Status.REJECTED, bound.cleaned_data["reject_reason"])
+    reason, error = rejection_reason(request)
+    if error:
+        return error
+    return decide(request.user, batch_rows(payment), Payment.Status.REJECTED, reason)
+
+
+@endpoint("POST")
+def accept_payment(request, payment_id):
+    payment = get_object_or_404(owned_payments(request.user), pk=payment_id)
+    return decide(request.user, Payment.objects.filter(pk=payment.pk), Payment.Status.CONFIRMED)
+
+
+@endpoint("POST")
+def refuse_payment(request, payment_id):
+    payment = get_object_or_404(owned_payments(request.user), pk=payment_id)
+    reason, error = rejection_reason(request)
+    if error:
+        return error
+    return decide(request.user, Payment.objects.filter(pk=payment.pk), Payment.Status.REJECTED, reason)
+
+
+@endpoint("POST")
+def accept_batch(request, payment_id):
+    payment = get_object_or_404(owned_payments(request.user), pk=payment_id)
+    return decide(request.user, batch_rows(payment).filter(status=Payment.Status.DECLARED), Payment.Status.CONFIRMED)
+
+
+@endpoint("POST")
+def refuse_batch(request, payment_id):
+    payment = get_object_or_404(owned_payments(request.user), pk=payment_id)
+    reason, error = rejection_reason(request)
+    if error:
+        return error
+    return decide(request.user, batch_rows(payment).filter(status=Payment.Status.DECLARED), Payment.Status.REJECTED, reason)
 
 
 @endpoint("GET")
 def proof_photo(request, payment_id):
-    payment = get_object_or_404(owned_payments(request.user), pk=payment_id)
-    return image_file(payment.proof)
+    return image_file(party_payment(request.user, payment_id).proof)

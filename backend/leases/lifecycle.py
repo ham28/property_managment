@@ -3,7 +3,7 @@ from datetime import date, timedelta
 
 from django.utils.timezone import localdate, now
 
-from ui.elements import alert
+from ui.elements import alert, card
 from ui.format import date_fr
 
 from .models import Lease
@@ -60,6 +60,39 @@ def status_badge(lease):
 def can_renew(lease, today):
     return lease.end_date is not None and (lease.status == Lease.Status.EXPIRED or
         lease.status == Lease.Status.ACTIVE and 0 < (lease.end_date - today).days <= 30)
+
+
+def termination_card(lease):
+    if lease.termination_state == Lease.TerminationState.NONE:
+        return None
+    author = "Le propriétaire" if lease.terminated_by_id == lease.landlord_id else "Le locataire"
+    label, tone = {
+        Lease.TerminationState.PENDING: ("En attente de réponse", "warning"),
+        Lease.TerminationState.ACCEPTED: ("Accepté", "success"),
+        Lease.TerminationState.REFUSED: ("Refusé", "error"),
+    }[lease.termination_state]
+    lines = [f"Congé donné par : {author}"]
+    if lease.termination_requested_at:
+        lines.append(f"Demande déposée le : {date_fr(localdate(lease.termination_requested_at))}")
+    if lease.termination_date:
+        lines.append(f"Date de départ : {date_fr(lease.termination_date)}")
+    if lease.termination_state == Lease.TerminationState.PENDING and lease.termination_requested_at:
+        deadline = localdate(lease.termination_requested_at) + timedelta(days=7)
+        lines.append(f"Acceptation automatique le : {date_fr(deadline)}")
+    if lease.termination_reason:
+        lines.append(f"Motif du départ : {lease.termination_reason}")
+    if lease.termination_state != Lease.TerminationState.PENDING:
+        if lease.termination_decided_by_id is None:
+            who = "Acceptation automatique"
+        elif lease.termination_decided_by_id == lease.landlord_id:
+            who = "Le propriétaire"
+        else:
+            who = "Le locataire"
+        when = f" le {date_fr(localdate(lease.termination_decided_at))}" if lease.termination_decided_at else ""
+        lines.append(f"Décision : {who}{when}")
+        if lease.termination_state == Lease.TerminationState.REFUSED and lease.termination_decision_reason:
+            lines.append(f"Motif du refus : {lease.termination_decision_reason}")
+    return card("Détails du congé", badge={"label": label, "tone": tone}, lines=lines)
 
 
 def lease_alert(lease, today, account=None):
