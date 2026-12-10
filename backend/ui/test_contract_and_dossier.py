@@ -55,10 +55,10 @@ class ContractAndDossierTests(TestCase):
         personal = self.tenant_api.get("/api/ui/mon-dossier").json()
         self.assertIn("Mes informations", [node.get("value") for node in personal["elements"]])
         profile_fields = next(node for node in personal["elements"] if node["type"] == "form")["fields"]
-        self.assertEqual([(node.get("key"), node.get("required")) for node in profile_fields[:2]],
-                         [("cin_number", True), ("address", True)])
+        self.assertEqual([node.get("key") for node in profile_fields if node.get("key")], ["cin_number"])
+        self.assertTrue(next(node for node in personal["elements"] if node["type"] == "form")["submit"]["offline_queue"])
         response = self.tenant_api.post(dossier, {}, format="multipart")
-        self.assertEqual(set(response.json()["errors"]), {"cin_recto", "cin_verso", "garants", "cin_number", "address"})
+        self.assertEqual(set(response.json()["errors"]), {"cin_recto", "cin_verso", "garants", "cin_number"})
         self.assertEqual(response.json()["errors"]["cin_recto"], "Photo manquante.")
         upload = f"{dossier}/cin/recto"
         self.assertEqual(self.owner_api.post(upload, {"file": png()}, format="multipart").status_code, 404)
@@ -85,14 +85,14 @@ class ContractAndDossierTests(TestCase):
         recto, _ = next(node for node in form_fields if node.get("type") == "row")["fields"]
         self.assertEqual(recto["preview_url"], photo_url)
         self.assertEqual(recto["upload"], {"endpoint": upload, "method": "POST"})
-        dossier_data = {"cin_number": "0123 4567 8901", "address": "Analakely, Antananarivo"}
+        dossier_data = {"cin_number": "0123 4567 8901"}
         missing = self.tenant_api.post(dossier, dossier_data, format="json")
         self.assertEqual(missing.json()["errors"], {"cin_verso": "Photo manquante."})
         self.assertEqual(self.tenant_api.post(f"{dossier}/cin/verso", {"file": png()}, format="multipart").status_code, 200)
         response = self.tenant_api.post(dossier, dossier_data, format="json")
         self.assertEqual(response.status_code, 200)
         self.profile.refresh_from_db()
-        self.assertEqual((self.profile.cin_number, self.profile.address), ("012345678901", "Analakely, Antananarivo"))
+        self.assertEqual(self.profile.cin_number, "012345678901")
         self.assertEqual(response.json()["next"], {"type": "navigate", "target": "/api/ui/mon-loyer", "reset": True})
         self.assertEqual(self.tenant_api.post(upload, {"file": png()}, format="multipart").status_code, 403)
         self.profile.refresh_from_db()
@@ -105,7 +105,7 @@ class ContractAndDossierTests(TestCase):
         self.assertEqual(self.owner_api.get(f"{self.fiche}/dossier").status_code, 200)
         owner_dossier = self.owner_api.get(f"{self.fiche}/dossier").json()["elements"]
         self.assertEqual(owner_dossier[0]["title"], "Locataire")
-        self.assertIn("CIN : 012345678901", owner_dossier[0]["lines"])
+        self.assertEqual(owner_dossier[0]["lines"], [self.tenant.full_name, self.tenant.phone, "CIN : 012345678901"])
         for client in (self.owner_api, self.tenant_api):
             response = client.get(photo_url)
             self.assertEqual(response.status_code, 200)
@@ -126,6 +126,17 @@ class ContractAndDossierTests(TestCase):
         self.assertEqual(self.profile.status, TenantProfile.Status.VALIDATED)
         self.assertEqual(self.profile.decided_by, self.owner)
         self.assertEqual(self.tenant_api.get("/api/ui/compte").json()["screen"], "compte")
+
+    def test_dossier_returns_saved_cin(self):
+        self.profile.cin_number = "012345678901"
+        self.profile.save(update_fields=["cin_number"])
+        elements = self.tenant_api.get("/api/ui/mon-dossier").json()["elements"]
+        form = next(node for node in elements if node["type"] == "form")
+        keys = [node.get("key") for node in form["fields"] if node.get("key")]
+        self.assertEqual(keys, ["cin_number"])
+        cin = next(node for node in form["fields"] if node.get("key") == "cin_number")
+        self.assertEqual(cin["value"], "012345678901")
+        self.assertTrue(form["submit"]["offline_queue"])
 
     def make_lease(self, *, open_=False, end=None):
         payload = {"tenant": self.member.pk, "start_date": self.today.replace(day=1).isoformat(),

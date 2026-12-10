@@ -29,6 +29,7 @@ class PaymentStatus(models.TextChoices):
 
 class Payment(models.Model):
     batch = models.UUIDField(null=True, blank=True, db_index=True)
+    request_key = models.UUIDField(null=True, blank=True, db_index=True)
     Status = PaymentStatus
 
     rent_due = models.ForeignKey(RentDue, models.PROTECT, related_name="payments", verbose_name="échéance")
@@ -42,6 +43,15 @@ class Payment(models.Model):
     decided_by = models.ForeignKey(settings.AUTH_USER_MODEL, models.PROTECT, related_name="decided_payments", null=True, blank=True, verbose_name="décidé par")
     decided_at = models.DateTimeField("décidé le", null=True, blank=True)
     reject_reason = models.TextField("motif du rejet", blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["declared_by", "request_key"],
+                condition=models.Q(request_key__isnull=False),
+                name="unique_payment_request_key",
+            ),
+        ]
 
 
 class PaymentEventQuerySet(models.QuerySet):

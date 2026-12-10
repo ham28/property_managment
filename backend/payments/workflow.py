@@ -1,7 +1,7 @@
 from config.time import today as current_day
 from io import BytesIO
 import json
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from django import forms
 from django.db import transaction
@@ -355,11 +355,21 @@ def selected_months(request):
     return set(raw)
 
 
+def request_key(request):
+    try:
+        return UUID(str(request.data.get("request_id")))
+    except (ValueError, TypeError):
+        return None
+
+
 @endpoint("POST")
 def declare(request):
     months = selected_months(request)
     if not months:
         return invalid({"months": "Sélectionnez au moins un mois valide."})
+    key = request_key(request)
+    if key and Payment.objects.filter(declared_by=request.user, request_key=key).exists():
+        return success("Paiement déclaré.", "mon-loyer")
     bound = DeclarationForm(request.data, request.FILES)
     if not bound.is_valid():
         return form_errors(bound)
@@ -381,7 +391,7 @@ def declare(request):
             batch = uuid4()
             payments = Payment.objects.bulk_create([
                 Payment(rent_due=due, declared_by=request.user, batch=batch, amount=due.amount,
-                        method=draft.method, reference=draft.reference, proof=draft.proof.name)
+                        method=draft.method, reference=draft.reference, proof=draft.proof.name, request_key=key)
                 for due in selected
             ])
             PaymentEvent.objects.bulk_create([

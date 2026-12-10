@@ -55,7 +55,6 @@ class TenantProfile(models.Model):
 
     membership = models.OneToOneField(OrganizationMembership, models.CASCADE, related_name="profile")
     cin_number = models.CharField(max_length=12, blank=True, default="")
-    address = models.CharField(max_length=200, blank=True, default="")
     cin_recto = models.ImageField(storage=cin_storage, null=True, blank=True)
     cin_verso = models.ImageField(storage=cin_storage, null=True, blank=True)
     status = models.CharField(max_length=10, choices=Status.choices, default=Status.INCOMPLETE)

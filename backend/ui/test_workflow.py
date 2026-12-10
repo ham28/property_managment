@@ -283,6 +283,16 @@ class WorkflowTests(TestCase):
         history = self.tenant_api.get(f"/api/ui/baux/{self.lease.pk}/historique").json()["elements"][0]["items"]
         self.assertEqual([item["title"] for item in history], ["Confirmé", "Déclaré"])
 
+    def test_declaration_replay_with_request_key_is_idempotent(self):
+        path = "loyers/declarer"
+        key = "8c3f7b0e-0000-4000-8000-000000000001"
+        body = {"months": [self.due.pk], "method": "Espèces", "request_id": key}
+        self.assertEqual(self.post(self.tenant_api, path, body).status_code, 200)
+        self.assertEqual(str(Payment.objects.get().request_key), key)
+        self.assertEqual(self.post(self.tenant_api, path, body).status_code, 200)
+        self.assertEqual(Payment.objects.count(), 1)
+        self.assertEqual(PaymentEvent.objects.count(), 1)
+
     def test_multipart_payment_and_rejection(self):
         response = self.tenant_api.post("/api/loyers/declarer",
             {"months": f"[{self.due.pk}]", "method": "Virement", "proof": photo()}, format="multipart")

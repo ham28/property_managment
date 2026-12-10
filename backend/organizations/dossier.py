@@ -111,14 +111,12 @@ def dossier_screen(request):
     if editable:
         elements.append(submission("dossier", [field("cin_number", "Numéro de CIN · 12 chiffres", required=True,
                                    placeholder="12 chiffres", value=profile.cin_number, validation=CIN_NUMBER),
-                                   field("address", "Adresse actuelle", required=True, placeholder="Quartier, ville",
-                                         value=profile.address), cin_row(profile, editable=True)], "mon-dossier",
-                                   label="Envoyer à nouveau" if rejected else "Enregistrer mon dossier"))
+                                   cin_row(profile, editable=True)], "mon-dossier",
+                                   label="Envoyer à nouveau" if rejected else "Enregistrer mon dossier",
+                                   offline=True))
     else:
         elements.append(text("Numéro de CIN", "label"))
         elements.append(text(profile.cin_number))
-        elements.append(text("Adresse actuelle", "label"))
-        elements.append(text(profile.address))
         elements.append(text("Carte d'identité (CIN)", "label"))
         elements.append(cin_row(profile))
     elements += [text("Garants", "label")]
@@ -182,11 +180,10 @@ def submit_dossier(request):
     lock_profile(profile)
     class ProfileForm(forms.ModelForm):
         cin_number = PatternField(CIN_NUMBER)
-        address = forms.CharField(max_length=200, strip=True)
 
         class Meta:
             model = TenantProfile
-            fields = ("cin_number", "address")
+            fields = ("cin_number",)
 
     bound = ProfileForm(request.data, instance=profile)
     bound.is_valid()
@@ -197,10 +194,9 @@ def submit_dossier(request):
     if errors:
         return invalid(errors)
     profile.cin_number = bound.cleaned_data["cin_number"]
-    profile.address = bound.cleaned_data["address"]
     profile.status, profile.submitted_at = Status.PENDING, now()
     profile.decided_at, profile.decided_by, profile.reject_reason = None, None, ""
-    profile.save(update_fields=["cin_number", "address", "status", "submitted_at", "decided_at", "decided_by", "reject_reason"])
+    profile.save(update_fields=["cin_number", "status", "submitted_at", "decided_at", "decided_by", "reject_reason"])
     return success("Dossier envoyé.", next_action={**navigate("mon-loyer"), "reset": True})
 
 
@@ -300,7 +296,7 @@ def owner_dossier_screen(request, property_id, membership_id):
     profile = owned_profile(request.user, membership_id, property_id)
     name = profile.membership.account.full_name
     account = profile.membership.account
-    elements = [card("Locataire", lines=[name, account.phone, f"CIN : {profile.cin_number}", profile.address],
+    elements = [card("Locataire", lines=[name, account.phone, f"CIN : {profile.cin_number}"],
                       buttons=[button("Appeler", {"type": "call", "phone": account.phone}, "secondary")]),
                 text("Carte d'identité (CIN)", "label"), cin_row(profile), text("Garants", "label")]
     elements += [guarantor_card(guarantor, call=True) for guarantor in profile.guarantors.order_by("pk")]
