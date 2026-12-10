@@ -9,8 +9,11 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.util.concurrent.TimeUnit
-import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import mg.gestionlocative.BuildConfig
 import okhttp3.HttpUrl
@@ -24,18 +27,34 @@ import okhttp3.RequestBody.Companion.toRequestBody
 
 internal class Http(private val context: Context) {
     private val base = BuildConfig.BASE_URL.trimEnd('/').plus("/").toHttpUrl()
-    private val preferences = context.getSharedPreferences("session-${scope(null)}", Context.MODE_PRIVATE)
-    private val storage = SessionStorage(context.filesDir, { preferences.getString("token", null) },
-        { preferences.edit().putString("token", it).apply() }, ::scope)
+    private val preferences =
+            context.getSharedPreferences("session-${scope(null)}", Context.MODE_PRIVATE)
+    private val storage =
+            SessionStorage(
+                    context.filesDir,
+                    { preferences.getString("token", null) },
+                    { preferences.edit().putString("token", it).apply() },
+                    ::scope
+            )
     var token: String?
         get() = storage.token
-        set(value) { storage.token = value }
+        set(value) {
+            storage.token = value
+        }
 
-    private val client = OkHttpClient.Builder().followRedirects(false).retryOnConnectionFailure(false)
-        .connectTimeout(90, TimeUnit.SECONDS).readTimeout(90, TimeUnit.SECONDS).writeTimeout(90, TimeUnit.SECONDS).build()
+    private val client =
+            OkHttpClient.Builder()
+                    .followRedirects(false)
+                    .retryOnConnectionFailure(false)
+                    .connectTimeout(90, TimeUnit.SECONDS)
+                    .readTimeout(90, TimeUnit.SECONDS)
+                    .writeTimeout(90, TimeUnit.SECONDS)
+                    .build()
     val images = ImageLoader.Builder(context).okHttpClient { client }.build()
+    internal val work = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private fun scope(session: String?) = sha256("${BuildConfig.MOCK}|${base}|${session.orEmpty()}".toByteArray())
+    private fun scope(session: String?) =
+            sha256("${BuildConfig.MOCK}|${base}|${session.orEmpty()}".toByteArray())
 
     fun queue(session: String?) = storage.queue(session)
 
@@ -44,14 +63,26 @@ internal class Http(private val context: Context) {
         storage.logout()
         runCatching { images.memoryCache?.clear() }
         runCatching { images.diskCache?.clear() }
-        context.cacheDir.listFiles().orEmpty().filter {
-            it.name in setOf("captures", "pdf-exports") ||
-                it.name.startsWith("signature-") || it.name.startsWith("document-") || it.name.startsWith("retour-")
-        }.forEach { it.deleteRecursively() }
+        context.cacheDir
+                .listFiles()
+                .orEmpty()
+                .filter {
+                    it.name in setOf("captures", "pdf-exports") ||
+                            it.name.startsWith("signature-") ||
+                            it.name.startsWith("document-") ||
+                            it.name.startsWith("retour-")
+                }
+                .forEach { it.deleteRecursively() }
         if (session != null && !BuildConfig.MOCK) {
             try {
-                val request = api("/api/auth/logout", session).post(ByteArray(0).toRequestBody()).build()
-                client.newBuilder().callTimeout(4, TimeUnit.SECONDS).build().newCall(request).execute().close()
+                val request =
+                        api("/api/auth/logout", session).post(ByteArray(0).toRequestBody()).build()
+                client.newBuilder()
+                        .callTimeout(4, TimeUnit.SECONDS)
+                        .build()
+                        .newCall(request)
+                        .execute()
+                        .close()
             } catch (_: IOException) {}
         }
     }
@@ -59,20 +90,29 @@ internal class Http(private val context: Context) {
     fun mediaUrl(path: String): HttpUrl? = base.resolve(path)
 
     fun imageRequest(context: Context, path: String, session: String?): ImageRequest? {
-        if (BuildConfig.MOCK && path.startsWith("/mock/") && path.substringAfterLast('/').matches(Regex("[a-z0-9-]+\\.png"))) {
-            return ImageRequest.Builder(context).data("file:///android_asset/mock/${path.substringAfterLast('/')}").build()
+        if (BuildConfig.MOCK &&
+                        path.startsWith("/mock/") &&
+                        path.substringAfterLast('/').matches(Regex("[a-z0-9-]+\\.png"))
+        ) {
+            return ImageRequest.Builder(context)
+                    .data("file:///android_asset/mock/${path.substringAfterLast('/')}")
+                    .build()
         }
         val url = mediaUrl(path) ?: return null
-        return ImageRequest.Builder(context).data(url.toString()).apply {
-            if (session != null && sameOrigin(url)) {
-                addHeader("Authorization", "Token $session")
-                diskCachePolicy(CachePolicy.DISABLED)
-                memoryCachePolicy(CachePolicy.DISABLED)
-            }
-        }.build()
+        return ImageRequest.Builder(context)
+                .data(url.toString())
+                .apply {
+                    if (session != null && sameOrigin(url)) {
+                        addHeader("Authorization", "Token $session")
+                        diskCachePolicy(CachePolicy.DISABLED)
+                        memoryCachePolicy(CachePolicy.DISABLED)
+                    }
+                }
+                .build()
     }
 
-    private fun sameOrigin(url: HttpUrl) = url.scheme == base.scheme && url.host == base.host && url.port == base.port
+    private fun sameOrigin(url: HttpUrl) =
+            url.scheme == base.scheme && url.host == base.host && url.port == base.port
 
     private fun api(path: String, session: String?): Request.Builder {
         val url = requireNotNull(base.resolve(path))
@@ -80,36 +120,55 @@ internal class Http(private val context: Context) {
         return request(url, session).header("X-Schema", "1")
     }
 
-    private fun request(url: HttpUrl, session: String?) = Request.Builder().url(url).apply {
-        if (session != null && sameOrigin(url) &&
-            url.encodedPath !in setOf("/api/ui/login", "/api/ui/register", "/api/ui/register/locataire")
-        ) {
-            header("Authorization", "Token $session")
-        }
-    }
-
-    private fun exchange(request: Request): Reply = client.newCall(request).execute().use {
-        Reply(it.code, it.body?.string().orEmpty(), it.header("ETag"),
-            it.header("Authorization")?.takeIf { value -> value.startsWith("Token ") }?.removePrefix("Token "))
-    }
-
-    fun screen(path: String, session: String?): Reply = storage.screen(path, session) fetch@{ etag ->
-        if (BuildConfig.MOCK) {
-            val name = path.removePrefix("/api/ui/")
-            if (!name.matches(Regex("[a-z0-9-]+(/[a-z0-9-]+)*"))) return@fetch Reply(404, "")
-            try {
-                val text = context.assets.open("mock/$name.json").bufferedReader().use { it.readText() }
-                val tag = "\"${sha256(text.toByteArray())}\""
-                if (tag == etag) Reply(304, "", tag) else Reply(200, text, tag)
-            } catch (_: FileNotFoundException) {
-                Reply(404, "")
+    private fun request(url: HttpUrl, session: String?) =
+            Request.Builder().url(url).apply {
+                if (session != null &&
+                                sameOrigin(url) &&
+                                url.encodedPath !in
+                                        setOf(
+                                                "/api/ui/login",
+                                                "/api/ui/register",
+                                                "/api/ui/register/locataire"
+                                        )
+                ) {
+                    header("Authorization", "Token $session")
+                }
             }
-        } else {
-            val builder = api(path, session)
-            if (etag != null) builder.header("If-None-Match", etag)
-            exchange(builder.build())
-        }
-    }
+
+    private fun exchange(request: Request): Reply =
+            client.newCall(request).execute().use {
+                Reply(
+                        it.code,
+                        it.body?.string().orEmpty(),
+                        it.header("ETag"),
+                        it.header("Authorization")
+                                ?.takeIf { value -> value.startsWith("Token ") }
+                                ?.removePrefix("Token ")
+                )
+            }
+
+    fun screen(path: String, session: String?): Reply =
+            storage.screen(path, session) fetch@{ etag ->
+                if (BuildConfig.MOCK) {
+                    val name = path.removePrefix("/api/ui/")
+                    if (!name.matches(Regex("[a-z0-9-]+(/[a-z0-9-]+)*")))
+                            return@fetch Reply(404, "")
+                    try {
+                        val text =
+                                context.assets.open("mock/$name.json").bufferedReader().use {
+                                    it.readText()
+                                }
+                        val tag = "\"${sha256(text.toByteArray())}\""
+                        if (tag == etag) Reply(304, "", tag) else Reply(200, text, tag)
+                    } catch (_: FileNotFoundException) {
+                        Reply(404, "")
+                    }
+                } else {
+                    val builder = api(path, session)
+                    if (etag != null) builder.header("If-None-Match", etag)
+                    exchange(builder.build())
+                }
+            }
 
     fun submit(form: Submission, session: String?): Reply {
         if (token != session) throw IOException("La session a changé.")
@@ -120,27 +179,51 @@ internal class Http(private val context: Context) {
                 return Reply(200, """{"ok":true,"preview_url":"/mock/cin-$side.png"}""")
             }
             return if (form.endpoint in setOf("/mock/login", "/mock/register")) {
-                Reply(200, """{"ok":true,"message":"Connexion réussie.","token":"demo","next":{"type":"navigate","target":"/api/ui/home"}}""")
+                Reply(
+                        200,
+                        """{"ok":true,"message":"Connexion réussie.","token":"demo","next":{"type":"navigate","target":"/api/ui/home"}}"""
+                )
             } else if (form.endpoint == "/mock/dossier") {
-                Reply(200, """{"ok":true,"message":"Dossier envoyé.","next":{"type":"navigate","target":"/api/ui/mon-loyer","reset":true}}""")
+                Reply(
+                        200,
+                        """{"ok":true,"message":"Dossier envoyé.","next":{"type":"navigate","target":"/api/ui/mon-loyer","reset":true}}"""
+                )
             } else if (form.endpoint == "/mock/garant") {
-                Reply(200, """{"ok":true,"message":"Garant enregistré.","next":{"type":"back","count":1}}""")
+                Reply(
+                        200,
+                        """{"ok":true,"message":"Garant enregistré.","next":{"type":"back","count":1}}"""
+                )
             } else {
                 Reply(200, """{"ok":true,"message":"Enregistrement simulé.","next":null}""")
             }
         }
-        val body = if (form.files.isEmpty()) {
-            form.values.toString().toRequestBody("application/json".toMediaType())
-        } else {
-            MultipartBody.Builder().setType(MultipartBody.FORM).apply {
-                form.values.forEach { (key, value) ->
-                    if (value != JsonNull) addFormDataPart(key, (value as? JsonPrimitive)?.contentOrNull ?: value.toString())
+        val body =
+                if (form.files.isEmpty()) {
+                    form.values.toString().toRequestBody("application/json".toMediaType())
+                } else {
+                    MultipartBody.Builder()
+                            .setType(MultipartBody.FORM)
+                            .apply {
+                                form.values.forEach { (key, value) ->
+                                    if (value != JsonNull)
+                                            addFormDataPart(
+                                                    key,
+                                                    (value as? JsonPrimitive)?.contentOrNull
+                                                            ?: value.toString()
+                                            )
+                                }
+                                form.files.forEach { (key, attachment) ->
+                                    addFormDataPart(
+                                            key,
+                                            attachment.file.name,
+                                            attachment.file.asRequestBody(
+                                                    attachment.mime.toMediaType()
+                                            )
+                                    )
+                                }
+                            }
+                            .build()
                 }
-                form.files.forEach { (key, attachment) ->
-                    addFormDataPart(key, attachment.file.name, attachment.file.asRequestBody(attachment.mime.toMediaType()))
-                }
-            }.build()
-        }
         return exchange(api(form.endpoint, session).method(form.method, body).build())
     }
 

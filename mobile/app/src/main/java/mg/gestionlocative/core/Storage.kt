@@ -116,6 +116,9 @@ internal class OfflineQueue(private val directory: File) {
     }
 
     @Synchronized
+    fun pendingCount(): Int = directory.listFiles().orEmpty().count { File(it, "demande.json").isFile }
+
+    @Synchronized
     fun clear() {
         closed = true
         directory.deleteRecursively()

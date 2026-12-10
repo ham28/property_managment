@@ -78,6 +78,8 @@ internal fun JsonObject.uploadEndpoint(): String? = obj("upload")?.takeIf { it.s
 internal fun photoSubmission(endpoint: String, photo: Attachment) =
     Submission(endpoint, "POST", JsonObject(emptyMap()), mapOf("file" to photo))
 
+internal fun requestId(): String = java.util.UUID.randomUUID().toString()
+
 internal fun uploadPreview(code: Int, body: String): String? {
     if (code != 200) return null
     val result = runCatching { Json.parseToJsonElement(body) as? JsonObject }.getOrNull()

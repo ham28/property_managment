@@ -8,8 +8,8 @@ dependencies {
 
 kotlin.sourceSets.main {
     kotlin.srcDir("../app/src/main/java")
-    kotlin.include("mg/gestionlocative/core/Storage.kt", "mg/gestionlocative/sdui/Schema.kt",
-        "mg/gestionlocative/UnitTests.kt")
+    kotlin.include("mg/gestionlocative/core/Storage.kt", "mg/gestionlocative/core/Image.kt",
+        "mg/gestionlocative/sdui/Schema.kt", "mg/gestionlocative/UnitTests.kt")
 }
 
 val unitTest by tasks.registering(JavaExec::class) {

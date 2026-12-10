@@ -7,29 +7,45 @@ import mg.gestionlocative.core.*
 import mg.gestionlocative.sdui.*
 
 private fun parser() {
-    val screen = parseScreen("""{"schema_version":1,"elements":[false,{"type":"nouveau"},{"type":"card","title":"Un bien"}]}""")
+    val screen =
+            parseScreen(
+                    """{"schema_version":1,"elements":[false,{"type":"nouveau"},{"type":"card","title":"Un bien"}]}"""
+            )
     check(screen.tabs.isEmpty() && screen.title.isEmpty())
     check(screen.elements.size == 1 && screen.elements.first().string("subtitle") == null)
-    val nested = Json.parseToJsonElement("""[{"type":"nouveau"},{"type":"text","value":"Bonjour"}]""").jsonArray
+    val nested =
+            Json.parseToJsonElement("""[{"type":"nouveau"},{"type":"text","value":"Bonjour"}]""")
+                    .jsonArray
     check(nested.elements().single().string("value") == "Bonjour")
     check(Json.parseToJsonElement("""{"type":"inconnue"}""").jsonObject.action() == null)
 }
 
 private fun formErrors() {
-    val failure = parseFormResult("""{"ok":false,"message":"Vérifiez le formulaire.","errors":{"phone":"Téléphone invalide."}}""")
-    check(!failure.ok && failure.errors == mapOf("phone" to "Téléphone invalide.") && failure.next == null)
-    val success = parseFormResult("""{"ok":true,"message":"Enregistré.","next":{"type":"refresh"}}""")
+    val failure =
+            parseFormResult(
+                    """{"ok":false,"message":"Vérifiez le formulaire.","errors":{"phone":"Téléphone invalide."}}"""
+            )
+    check(
+            !failure.ok &&
+                    failure.errors == mapOf("phone" to "Téléphone invalide.") &&
+                    failure.next == null
+    )
+    val success =
+            parseFormResult("""{"ok":true,"message":"Enregistré.","next":{"type":"refresh"}}""")
     check(success.ok && success.errors.isEmpty() && success.next == Action.Refresh)
 }
 
 private fun versionEleven() {
-    val screen = parseScreen("""{
+    val screen =
+            parseScreen(
+                    """{
         "schema_version":1,"title":"Ajouter un bien","subtitle":"Exemple","layout":"centered",
         "elements":[{"type":"steps"},{"type":"switcher"},{"type":"inconnu"},
           {"type":"form","fields":[{"type":"row","fields":[
             {"key":"amount","type":"money"},{"key":"furnished","type":"switch"},{"key":"bad","type":"inconnu"}]},
             {"key":"reason","type":"textarea"},{"type":"chips","fills":"reason","items":["Preuve illisible"]},
-            {"key":"bad","type":"inconnu"}]}]}""")
+            {"key":"bad","type":"inconnu"}]}]}"""
+            )
     check(screen.centered && screen.subtitle == "Exemple")
     check(screen.elements.map { it.type() } == listOf("steps", "switcher", "form"))
     val fields = screen.elements.last().formFields()
@@ -43,12 +59,17 @@ private fun versionEleven() {
     check(values == mapOf("reason" to "Preuve illisible"))
     check(fillChip(inputs, fields.last(), "Valeur inconnue", values) == null)
     check(Json.parseToJsonElement("""{"type":"logout"}""").jsonObject.action() == Action.Logout)
-    check(Json.parseToJsonElement("""{"type":"share","text":"Code 482913"}""").jsonObject.action()
-        == Action.Share("Code 482913"))
+    check(
+            Json.parseToJsonElement("""{"type":"share","text":"Code 482913"}""")
+                    .jsonObject
+                    .action() == Action.Share("Code 482913")
+    )
 }
 
 private fun versionThirteen() {
-    val screen = parseScreen("""{
+    val screen =
+            parseScreen(
+                    """{
         "schema_version":1,
         "navigation":{"type":"tabs","items":[
           {"target":"/api/ui/loyers","badge":{"label":"2","tone":"error"}},
@@ -59,18 +80,26 @@ private fun versionThirteen() {
           {"type":"card","tone":"warning"},{"type":"text","tone":"success"},{"type":"inconnu"},
           {"type":"form","fields":[{"type":"checklist","key":"rent_dues","required":true,
             "value":[5],"total_label":"Total à payer","options":[
-              {"value":5,"label":"Novembre","amount":650000},{"value":"6","label":"Décembre","amount":650000}]}]}]}""")
+              {"value":5,"label":"Novembre","amount":650000},{"value":"6","label":"Décembre","amount":650000}]}]}]}"""
+            )
     val (alert, card, text, form) = screen.elements
     check(screen.elements.map { it.type() } == listOf("alert", "card", "text", "form"))
     check(alert.string("title") == "Paiement refusé" && alert.string("text") == "Preuve illisible")
-    check(alert.string("tone") == "error" && alert.obj("action")?.action() == Action.Navigate("/api/ui/loyers/5/declarer"))
+    check(
+            alert.string("tone") == "error" &&
+                    alert.obj("action")?.action() == Action.Navigate("/api/ui/loyers/5/declarer")
+    )
     check(card.string("tone") == "warning" && text.string("tone") == "success")
     check(screen.tabs[0].obj("badge")?.string("label") == "2")
     check(screen.tabs[0].obj("badge")?.string("tone") == "error")
     check(screen.tabs[1].obj("badge")?.string("label") == "")
 
     val field = form.formFields().inputFields().single()
-    check(field.type() == "checklist" && field.flag("required") && field.string("total_label") == "Total à payer")
+    check(
+            field.type() == "checklist" &&
+                    field.flag("required") &&
+                    field.string("total_label") == "Total à payer"
+    )
     val options = field.checkOptions()
     val initial = field.array("value").toSet()
     check(checklistTotal(options, initial) == "650 000 Ar")
@@ -85,7 +114,9 @@ private fun versionThirteen() {
 }
 
 private fun cardActions() {
-    val card = Json.parseToJsonElement("""{
+    val card =
+            Json.parseToJsonElement(
+                            """{
         "type":"card","action":{"type":"navigate","target":"/api/ui/biens/1"},
         "buttons":[
           {"type":"button","label":"Confirmer","variant":"primary",
@@ -93,7 +124,9 @@ private fun cardActions() {
                      {"type":"submit","endpoint":"/api/paiements/3/confirmer","method":"POST"}}},
           {"type":"button","label":"Refuser","variant":"danger_outline",
            "action":{"type":"navigate","target":"/api/ui/paiements/3/refuser"}},
-          {"type":"button","action":{"type":"inconnue"}}]}""").jsonObject
+          {"type":"button","action":{"type":"inconnue"}}]}"""
+                    )
+                    .jsonObject
     val buttons = card.cardButtons()
     check(buttons.map { it.string("label") } == listOf("Confirmer", "Refuser"))
     check(buttons.map { it.string("variant") } == listOf("primary", "danger_outline"))
@@ -106,7 +139,9 @@ private fun cardActions() {
 }
 
 private fun versionFifteen() {
-    val screen = parseScreen("""{
+    val screen =
+            parseScreen(
+                    """{
       "schema_version":1,"elements":[
         {"type":"bar_chart","bars":[{"label":"Mars","value":80,"tone":"success"}]},
         {"type":"stacked_bar","segments":[{"label":"Payé","value":3,"tone":"success"}]},
@@ -124,14 +159,31 @@ private fun versionFifteen() {
             {"type":"select","key":"months","value":2,"options":[{"value":2}]},
             {"type":"photo_picker","key":"photo","visible_when":{"key":"months","equals":2}}]},
           {"type":"text","value":"Renouvellement","visible_when":{"key":"duration","equals":"open"}}]},
-        {"type":"inconnu"}]}""")
-    check(screen.elements.map { it.type() } ==
-        listOf("bar_chart", "stacked_bar", "table", "filters", "sort", "card", "row", "form"))
+        {"type":"inconnu"}]}"""
+            )
+    check(
+            screen.elements.map { it.type() } ==
+                    listOf(
+                            "bar_chart",
+                            "stacked_bar",
+                            "table",
+                            "filters",
+                            "sort",
+                            "card",
+                            "row",
+                            "form"
+                    )
+    )
     check(screen.elements[0].objects("bars").single().string("value") == "80")
     check(screen.elements[1].objects("segments").single().string("label") == "Payé")
-    check(screen.elements[2].tableLegend() == listOf(TableMark.PAID to "Payé", TableMark.LATE to "En retard"))
-    check(listOf("paid", "pending", "late", "none", "inconnu").map { tableMark(it).symbol } ==
-        listOf("✓", "…", "!", "–", "–"))
+    check(
+            screen.elements[2].tableLegend() ==
+                    listOf(TableMark.PAID to "Payé", TableMark.LATE to "En retard")
+    )
+    check(
+            listOf("paid", "pending", "late", "none", "inconnu").map { tableMark(it).symbol } ==
+                    listOf("✓", "…", "!", "–", "–")
+    )
     check(screen.elements[3].objects("options").single().flag("selected"))
     check(screen.elements[4].objects("options").single().string("target") == "/api/ui/home")
     check(screen.elements[5].obj("progress")?.string("value") == "60")
@@ -146,30 +198,53 @@ private fun versionFifteen() {
     check(open.inputFields().map { it.string("key") } == listOf("duration", "months", "photo"))
     val payload = buildJsonObject {
         open.inputFields().filter { it.type() !in captureTypes }.forEach { field ->
-            put(requireNotNull(field.string("key")), field.inputValue(field.string("value").orEmpty()))
+            put(
+                    requireNotNull(field.string("key")),
+                    field.inputValue(field.string("value").orEmpty())
+            )
         }
     }
     check(!payload.containsKey("end_date") && payload["months"] == JsonPrimitive(2))
-    check(fields.visibleFormFields(mapOf("duration" to "open", "months" to "1")).inputFields()
-        .none { it.string("key") == "photo" })
+    check(
+            fields.visibleFormFields(mapOf("duration" to "open", "months" to "1"))
+                    .inputFields()
+                    .none { it.string("key") == "photo" }
+    )
 }
 
 private fun contactAndPinned() {
-    val action = Json.parseToJsonElement("""{"type":"call","phone":"034 00 000 02"}""").jsonObject.action()
+    val action =
+            Json.parseToJsonElement("""{"type":"call","phone":"034 00 000 02"}""")
+                    .jsonObject
+                    .action()
     check(action == Action.Call("034 00 000 02"))
     check(contactUri("034 00 000 02") == "tel:0340000002")
-    val sms = Json.parseToJsonElement("""{"type":"sms","phone":"+261 34 00 000 02","text":"À payer & bientôt ?"}""")
-        .jsonObject.action() as Action.Sms
-    check(contactUri(sms.phone, sms.text) == "smsto:+261340000002?body=%C3%80%20payer%20%26%20bient%C3%B4t%20%3F")
+    val sms =
+            Json.parseToJsonElement(
+                            """{"type":"sms","phone":"+261 34 00 000 02","text":"À payer & bientôt ?"}"""
+                    )
+                    .jsonObject
+                    .action() as
+                    Action.Sms
+    check(
+            contactUri(sms.phone, sms.text) ==
+                    "smsto:+261340000002?body=%C3%80%20payer%20%26%20bient%C3%B4t%20%3F"
+    )
     check(contactUri("034?body=x") == null)
-    val screen = parseScreen("""{"schema_version":1,"elements":[
+    val screen =
+            parseScreen(
+                    """{"schema_version":1,"elements":[
       {"type":"button","label":"Valider","pinned":true,"action":{"type":"confirm","message":"Valider ?",
        "then":{"type":"submit","method":"POST","endpoint":"/api/dossiers/1/valider"}}},
       {"type":"button","label":"Refuser","pinned":true,"action":{"type":"navigate","target":"/api/ui/refuser"}},
       {"type":"text","value":"Séparation"},
-      {"type":"button","label":"Fermer","pinned":true,"action":{"type":"back"}}]}""")
+      {"type":"button","label":"Fermer","pinned":true,"action":{"type":"back"}}]}"""
+            )
     val rows = screen.elements.pinnedRows()
-    check(rows.map { row -> row.map { it.string("label") } } == listOf(listOf("Valider", "Refuser"), listOf("Fermer")))
+    check(
+            rows.map { row -> row.map { it.string("label") } } ==
+                    listOf(listOf("Valider", "Refuser"), listOf("Fermer"))
+    )
     check(rows[0][0].obj("action")?.action() is Action.Confirm)
     check(rows[0][1].obj("action")?.action() == Action.Navigate("/api/ui/refuser"))
 }
@@ -182,33 +257,50 @@ private fun money() {
 }
 
 private fun activeTabs() {
-    val root = parseScreen("""{"schema_version":1,"navigation":{"type":"tabs","items":[
-        {"target":"/api/ui/biens"},{"target":"/api/ui/loyers"},{"label":"Incomplet"}]}}""")
+    val root =
+            parseScreen(
+                    """{"schema_version":1,"navigation":{"type":"tabs","items":[
+        {"target":"/api/ui/biens"},{"target":"/api/ui/loyers"},{"label":"Incomplet"}]}}"""
+            )
     check(activeTab(HOME, root.tabs) == "/api/ui/biens")
     check(activeTab("/api/ui/loyers", root.tabs) == "/api/ui/loyers")
     check(activeTab("/api/ui/biens/1", root.tabs) == null && activeTab(HOME, emptyList()) == null)
-    val tenant = parseScreen("""{"schema_version":1,"navigation":{"type":"tabs","items":[{"target":"/api/ui/mon-loyer"}]}}""")
+    val tenant =
+            parseScreen(
+                    """{"schema_version":1,"navigation":{"type":"tabs","items":[{"target":"/api/ui/mon-loyer"}]}}"""
+            )
     check(activeTab(HOME, tenant.tabs) == "/api/ui/mon-loyer")
 }
 
 private fun versionTwelve() {
-    val screen = parseScreen("""{
+    val screen =
+            parseScreen(
+                    """{
         "schema_version":1,"layout":"focused",
         "navigation":{"type":"tabs","active":"/api/ui/biens","items":[{"target":"/api/ui/biens"}]},
         "elements":[
           {"type":"link","label":"Voir le contrat","action":{"type":"navigate","target":"/api/ui/biens"}},
           {"type":"form","fields":[{"type":"list","key":"clauses","value":["Une clause"]}]},
           {"type":"pdf_viewer","url":"/api/leases/1/pdf","filename":"contrat-bail-1.pdf","exportable":true},
-          {"type":"inconnu"}]}""")
+          {"type":"inconnu"}]}"""
+            )
     check(screen.focused)
     check(screen.elements.map { it.type() } == listOf("link", "form", "pdf_viewer"))
     check(screen.elements.first().obj("action")?.action() == Action.Navigate("/api/ui/biens"))
-    check(screen.elements[1].formFields().inputFields().single().labels("value") == listOf("Une clause"))
-    check(screen.elements.last().flag("exportable") && screen.elements.last().string("filename") == "contrat-bail-1.pdf")
+    check(
+            screen.elements[1].formFields().inputFields().single().labels("value") ==
+                    listOf("Une clause")
+    )
+    check(
+            screen.elements.last().flag("exportable") &&
+                    screen.elements.last().string("filename") == "contrat-bail-1.pdf"
+    )
     check(activeTab("/api/ui/biens/1/modifier", screen.tabs, screen.active) == "/api/ui/biens")
     check(activeTab("/api/ui/biens", screen.tabs, "/api/ui/inconnu") == "/api/ui/biens")
-    check(listValue(listOf("  Première clause ", "", "  ", "Deuxième clause")).toString()
-        == """["Première clause","Deuxième clause"]""")
+    check(
+            listValue(listOf("  Première clause ", "", "  ", "Deuxième clause")).toString() ==
+                    """["Première clause","Deuxième clause"]"""
+    )
 }
 
 private fun photoPreview() {
@@ -231,17 +323,32 @@ private fun logout() {
         storage.screen(HOME, token) { Reply(200, "Écran privé", "v1") }
         val oldQueue = storage.queue(token)
         val photo = directory.resolve("photo.png").apply { writeText("preuve") }
-        val pending = Submission("/paiement", "POST", buildJsonObject {},
-            mapOf("preuve" to Attachment(photo, "image/png")))
+        val pending =
+                Submission(
+                        "/paiement",
+                        "POST",
+                        buildJsonObject {},
+                        mapOf("preuve" to Attachment(photo, "image/png"))
+                )
         oldQueue.enqueue(pending)
         storage.logout()
-        check(token == null && !directory.resolve("ecrans").exists() && !directory.resolve("file").exists())
+        check(
+                token == null &&
+                        !directory.resolve("ecrans").exists() &&
+                        !directory.resolve("file").exists()
+        )
         check(runCatching { oldQueue.enqueue(pending) }.isFailure)
         check(runCatching { storage.queue("ancienne") }.isFailure)
-        check(runCatching { storage.screen(HOME, "ancienne") { error("Ancienne session") } }.isFailure)
+        check(
+                runCatching { storage.screen(HOME, "ancienne") { error("Ancienne session") } }
+                        .isFailure
+        )
         storage.token = "ancienne"
         storage.queue(token).replay({ error("Ancienne soumission") })
-        storage.screen(HOME, token) { etag -> check(etag == null); Reply(200, "Nouvelle session") }
+        storage.screen(HOME, token) { etag ->
+            check(etag == null)
+            Reply(200, "Nouvelle session")
+        }
     } finally {
         directory.deleteRecursively()
     }
@@ -251,14 +358,20 @@ private fun etag() {
     val directory = createTempDirectory("sdui-cache").toFile()
     try {
         val cache = ScreenCache(directory)
-        check(cache.read("/api/ui/home") {
-            check(it == null)
-            Reply(200, "Écran initial", "v1")
-        }.body == "Écran initial")
-        check(ScreenCache(directory).read("/api/ui/home") {
-            check(it == "v1")
-            Reply(304, "")
-        } == Reply(200, "Écran initial", "v1"))
+        check(
+                cache
+                        .read("/api/ui/home") {
+                            check(it == null)
+                            Reply(200, "Écran initial", "v1")
+                        }
+                        .body == "Écran initial"
+        )
+        check(
+                ScreenCache(directory).read("/api/ui/home") {
+                    check(it == "v1")
+                    Reply(304, "")
+                } == Reply(200, "Écran initial", "v1")
+        )
         check(cache.read("/api/ui/home") { throw IOException() }.body == "Écran initial")
     } finally {
         directory.deleteRecursively()
@@ -270,20 +383,33 @@ private fun queue() {
     try {
         val queue = OfflineQueue(directory.resolve("file"))
         val photo = directory.resolve("photo.jpg").apply { writeText("Exemple de pièce jointe") }
-        queue.enqueue(Submission("/api/exemple", "PUT", buildJsonObject { put("titre", "Photo") },
-            mapOf("photo" to Attachment(photo, "image/jpeg"))))
+        queue.enqueue(
+                Submission(
+                        "/api/exemple",
+                        "PUT",
+                        buildJsonObject {
+                            put("titre", "Photo")
+                            put("request_id", "cle-1")
+                        },
+                        mapOf("photo" to Attachment(photo, "image/jpeg"))
+                )
+        )
+        check(queue.pendingCount() == 1)
         photo.delete()
         queue.replay({ throw IOException() })
+        check(queue.pendingCount() == 1)
         var sent = 0
         val restored = OfflineQueue(directory.resolve("file"))
         restored.replay({
             check(it.method == "PUT" && it.endpoint == "/api/exemple")
             check(it.values.string("titre") == "Photo")
+            check(it.values.string("request_id") == "cle-1")
             check(it.files.getValue("photo").file.extension == "jpg")
             check(it.files.getValue("photo").file.readText() == "Exemple de pièce jointe")
             sent++
             Reply(200, "{}")
         })
+        check(restored.pendingCount() == 0)
         restored.replay({ error("La demande a déjà été rejouée.") })
         check(sent == 1)
     } finally {
@@ -291,14 +417,46 @@ private fun queue() {
     }
 }
 
+private fun offlineFailure() {
+    val directory = createTempDirectory("sdui-file").toFile()
+    try {
+        val queue = OfflineQueue(directory.resolve("file"))
+        queue.enqueue(
+                Submission("/api/exemple", "POST", buildJsonObject { put("titre", "Unique") })
+        )
+        check(queue.pendingCount() == 1)
+        queue.replay({ Reply(500, "") })
+        check(queue.pendingCount() == 1)
+        queue.replay({ Reply(409, "") })
+        check(queue.pendingCount() == 0)
+    } finally {
+        directory.deleteRecursively()
+    }
+}
+
+private fun photoSizing() {
+    check(photoSampleSize(4000, 3000) == 2)
+    check(photoSampleSize(3200, 1600) == 2)
+    check(photoSampleSize(1600, 1200) == 1)
+    check(photoSampleSize(200, 100) == 1)
+}
+
 private fun versionSixteen() {
-    val field = Json.parseToJsonElement("""{"type":"text","pattern":"[0-9]{12}",
-        "pattern_message":"Douze chiffres.","strip_spaces":true}""").jsonObject
+    val field =
+            Json.parseToJsonElement(
+                            """{"type":"text","pattern":"[0-9]{12}",
+        "pattern_message":"Douze chiffres.","strip_spaces":true}"""
+                    )
+                    .jsonObject
     check(field.preparedValue("012 345\u00a0678 901") == "012345678901")
     check(field.patternError("012 345 678 901") == null)
     check(field.patternError("012 345") == "Douze chiffres.")
-    val photo = Json.parseToJsonElement("""{"type":"photo_picker","key":"cin_recto",
-        "upload":{"endpoint":"/api/mon-dossier/cin/recto","method":"POST"}}""").jsonObject
+    val photo =
+            Json.parseToJsonElement(
+                            """{"type":"photo_picker","key":"cin_recto",
+        "upload":{"endpoint":"/api/mon-dossier/cin/recto","method":"POST"}}"""
+                    )
+                    .jsonObject
     val attachment = Attachment(java.io.File("recto.png"), "image/png")
     val send: (Submission) -> String = { request ->
         check(request.method == "POST" && request.endpoint == "/api/mon-dossier/cin/recto")
@@ -309,31 +467,54 @@ private fun versionSixteen() {
     check(uploadPreview(200, reply) == "/api/dossiers/1/cin/recto")
     check(uploadPreview(400, reply) == null && uploadPreview(200, """{"ok":false}""") == null)
     val stack = listOf("/api/ui/home", "/api/ui/fiche", "/api/ui/dossier", "/api/ui/refuser")
-    val reset = parseFormResult("""{"ok":true,"next":{"type":"navigate","target":"/api/ui/mon-loyer","reset":true}}""")
+    val reset =
+            parseFormResult(
+                    """{"ok":true,"next":{"type":"navigate","target":"/api/ui/mon-loyer","reset":true}}"""
+            )
     check(stack.navigate(reset.next as Action.Navigate) == listOf("/api/ui/mon-loyer"))
-    val back = parseFormResult("""{"ok":true,"next":{"type":"back","count":2}}""").next as Action.Back
+    val back =
+            parseFormResult("""{"ok":true,"next":{"type":"back","count":2}}""").next as Action.Back
     check(stack.pop(back.count) == stack.take(2))
     check(stack.pop(99) == stack.take(1))
     check(parseFormResult("""{"ok":true,"next":{"type":"back"}}""").next == Action.Back())
 }
 
 private fun fixedTenantTableColumns() {
-    val table = Json.parseToJsonElement("""{"type":"table","columns":["Locataire","Déc 26","Nov 26"],
-        "rows":[{"title":"Mina R.","cells":[{"symbol":"paid"},{"symbol":"late"}]}]}""").jsonObject
+    val table =
+            Json.parseToJsonElement(
+                            """{"type":"table","columns":["Locataire","Déc 26","Nov 26"],
+        "rows":[{"title":"Mina R.","cells":[{"symbol":"paid"},{"symbol":"late"}]}]}"""
+                    )
+                    .jsonObject
     val (tenant, months) = table.tableColumnLayout()
     check(tenant == "Locataire" && months == listOf("Déc 26", "Nov 26"))
-    val older = Json.parseToJsonElement("""{"type":"table","columns":["Déc","Nov"],"rows":[]}""").jsonObject
+    val older =
+            Json.parseToJsonElement("""{"type":"table","columns":["Déc","Nov"],"rows":[]}""")
+                    .jsonObject
     check(older.tableColumnLayout() == ("Locataire" to listOf("Déc", "Nov")))
 }
 
 fun main() {
-    val tests = listOf("Parseur" to ::parser, "SDUI v1.1 et puces" to ::versionEleven,
-        "SDUI v1.2 et listes" to ::versionTwelve, "SDUI v1.3 et checklist" to ::versionThirteen,
-        "Actions de carte et confirmation" to ::cardActions, "Aperçu photo" to ::photoPreview,
-        "SDUI v1.5 et champs conditionnels" to ::versionFifteen, "Contact et boutons fixés" to ::contactAndPinned,
-        "SDUI v1.6, photo et navigation" to ::versionSixteen,
-        "Montants" to ::money, "Onglet actif" to ::activeTabs, "Déconnexion" to ::logout,
-        "Erreurs de formulaire" to ::formErrors, "Cache ETag" to ::etag, "File hors ligne" to ::queue)
+    val tests =
+            listOf(
+                    "Parseur" to ::parser,
+                    "SDUI v1.1 et puces" to ::versionEleven,
+                    "SDUI v1.2 et listes" to ::versionTwelve,
+                    "SDUI v1.3 et checklist" to ::versionThirteen,
+                    "Actions de carte et confirmation" to ::cardActions,
+                    "Aperçu photo" to ::photoPreview,
+                    "SDUI v1.5 et champs conditionnels" to ::versionFifteen,
+                    "Contact et boutons fixés" to ::contactAndPinned,
+                    "SDUI v1.6, photo et navigation" to ::versionSixteen,
+                    "Montants" to ::money,
+                    "Onglet actif" to ::activeTabs,
+                    "Déconnexion" to ::logout,
+                    "Erreurs de formulaire" to ::formErrors,
+                    "Cache ETag" to ::etag,
+                    "File hors ligne" to ::queue,
+                    "Échec hors ligne" to ::offlineFailure,
+                    "Compression photo" to ::photoSizing
+            )
     val allTests = tests + ("Colonnes récapitulatives" to ::fixedTenantTableColumns)
     allTests.forEach { (name, run) ->
         run()

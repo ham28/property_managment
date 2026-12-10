@@ -28,7 +28,9 @@ import mg.gestionlocative.native.PdfViewer
 internal fun Application(http: Http, wake: Int) {
     val activity = LocalContext.current as MainActivity
     var session by remember { mutableStateOf(http.token) }
-    var navigator by rememberSaveable { mutableStateOf(arrayListOf(if (session == null) LOGIN else HOME)) }
+    var navigator by rememberSaveable {
+        mutableStateOf(arrayListOf(if (session == null) LOGIN else HOME))
+    }
     val path = navigator.last()
     var revision by remember { mutableIntStateOf(0) }
     var screen by remember(path, session) { mutableStateOf<Screen?>(null) }
@@ -40,6 +42,15 @@ internal fun Application(http: Http, wake: Int) {
     val footer = remember(path, session) { ScreenFooter() }
     val snack = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    val drafts = remember(session) { FormDrafts() }
+    var pending by remember(session) { mutableIntStateOf(0) }
+
+    fun refreshPending() {
+        val current = session
+        pending =
+                if (current == null) 0
+                else runCatching { http.queue(current).pendingCount() }.getOrDefault(0)
+    }
 
     fun back(count: Int = 1): Boolean {
         when {
@@ -84,20 +95,31 @@ internal fun Application(http: Http, wake: Int) {
             is Action.Submit -> if (command == null) command = action
             Action.Logout -> logout(revoke = true)
             is Action.Share -> {
-                val intent = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, action.text)
+                val intent =
+                        Intent(Intent.ACTION_SEND)
+                                .setType("text/plain")
+                                .putExtra(Intent.EXTRA_TEXT, action.text)
                 activity.startActivity(Intent.createChooser(intent, "Partager"))
             }
             is Action.Call, is Action.Sms -> {
-                val intent = when (action) {
-                    is Action.Call -> Intent(Intent.ACTION_DIAL, Uri.parse(contactUri(action.phone)))
-                    is Action.Sms -> Intent(Intent.ACTION_SENDTO, Uri.parse(contactUri(action.phone, action.text)))
-                        .putExtra("sms_body", action.text)
-                    else -> error("Action de contact inconnue.")
-                }
+                val intent =
+                        when (action) {
+                            is Action.Call ->
+                                    Intent(Intent.ACTION_DIAL, Uri.parse(contactUri(action.phone)))
+                            is Action.Sms ->
+                                    Intent(
+                                                    Intent.ACTION_SENDTO,
+                                                    Uri.parse(contactUri(action.phone, action.text))
+                                            )
+                                            .putExtra("sms_body", action.text)
+                            else -> error("Action de contact inconnue.")
+                        }
                 try {
                     activity.startActivity(intent)
                 } catch (_: android.content.ActivityNotFoundException) {
-                    scope.launch { snack.showSnackbar("Aucune application ne peut ouvrir cette action.") }
+                    scope.launch {
+                        snack.showSnackbar("Aucune application ne peut ouvrir cette action.")
+                    }
                 }
             }
             null -> Unit
@@ -106,6 +128,7 @@ internal fun Application(http: Http, wake: Int) {
 
     fun applyResult(result: FormResult) {
         if (loggingOut) return
+        refreshPending()
         scope.launch {
             snack.currentSnackbarData?.dismiss()
             snack.showSnackbar(result.message, duration = SnackbarDuration.Short)
@@ -124,6 +147,7 @@ internal fun Application(http: Http, wake: Int) {
     LaunchedEffect(path, session, revision, loggingOut) {
         if (loggingOut) return@LaunchedEffect
         failure = null
+        refreshPending()
         val loadingSession = session
         try {
             val reply = withContext(Dispatchers.IO) { http.screen(path, loadingSession) }
@@ -149,7 +173,10 @@ internal fun Application(http: Http, wake: Int) {
             try {
                 val reply = http.submit(submission, sendingSession)
                 val result = parseFormResult(reply.body)
-                result.copy(ok = reply.code == 200 && result.ok, token = reply.token ?: result.token)
+                result.copy(
+                        ok = reply.code == 200 && result.ok,
+                        token = reply.token ?: result.token
+                )
             } catch (unavailable: IOException) {
                 if (!offline) throw unavailable
                 http.queue(sendingSession).enqueue(submission)
@@ -159,14 +186,25 @@ internal fun Application(http: Http, wake: Int) {
     }
 
     LaunchedEffect(command, path, session) {
-        val pending = command ?: return@LaunchedEffect
+        val request = command ?: return@LaunchedEffect
         try {
-            applyResult(submit(Submission(pending.endpoint, "POST", kotlinx.serialization.json.JsonObject(emptyMap()),
-                emptyMap()), offline = false))
+            applyResult(
+                    submit(
+                            Submission(
+                                    request.endpoint,
+                                    "POST",
+                                    kotlinx.serialization.json.JsonObject(emptyMap()),
+                                    emptyMap()
+                            ),
+                            offline = false
+                    )
+            )
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            applyResult(FormResult(false, "Impossible d’envoyer la demande.", emptyMap(), null, null))
+            applyResult(
+                    FormResult(false, "Impossible d’envoyer la demande.", emptyMap(), null, null)
+            )
         } finally {
             command = null
         }
@@ -177,12 +215,21 @@ internal fun Application(http: Http, wake: Int) {
         if (loggingOut) return@LaunchedEffect
         val replaySession = session
         try {
-            val replies = withContext(Dispatchers.IO) {
-                buildList { http.queue(replaySession).replay({ http.submit(it, replaySession) }) { add(it) } }
-            }
+            val replies =
+                    withContext(Dispatchers.IO) {
+                        buildList {
+                            http.queue(replaySession).replay({ http.submit(it, replaySession) }) {
+                                add(it)
+                            }
+                        }
+                    }
             for (reply in replies) {
                 val parsed = parseFormResult(reply.body)
-                val result = parsed.copy(ok = reply.code == 200 && parsed.ok, token = reply.token ?: parsed.token)
+                val result =
+                        parsed.copy(
+                                ok = reply.code == 200 && parsed.ok,
+                                token = reply.token ?: parsed.token
+                        )
                 val message = (listOf(result.message) + result.errors.values).joinToString("\n")
                 latestAction(result.copy(message = message))
             }
@@ -190,6 +237,8 @@ internal fun Application(http: Http, wake: Int) {
             throw cancelled
         } catch (_: Exception) {
             if (!loggingOut) snack.showSnackbar("Impossible de rejouer les demandes hors ligne.")
+        } finally {
+            refreshPending()
         }
     }
 
@@ -203,67 +252,108 @@ internal fun Application(http: Http, wake: Int) {
     val document = pdf
     val elements = current?.elements.orEmpty()
     val keyboardOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
-    val tabs = current?.takeUnless { it.focused || keyboardOpen }?.tabs.orEmpty()
-        .filter { it.string("target") != null }
+    val tabs =
+            current?.takeUnless { it.focused || keyboardOpen }?.tabs.orEmpty().filter {
+                it.string("target") != null
+            }
     val pinned = remember(elements) { elements.pinnedRows() }
     val pinForms = remember(elements) { elements.formCount() == 1 }
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        bottomBar = {
-            if (document == null && (tabs.isNotEmpty() || pinned.isNotEmpty() || footer.forms.isNotEmpty())) {
-                Surface(color = MaterialTheme.colorScheme.surface) {
-                    Column(Modifier.navigationBarsPadding().imePadding()) {
-                        HorizontalDivider(color = Border)
-                        if (pinned.isNotEmpty() || footer.forms.isNotEmpty()) {
-                            Column(
-                                Modifier.fillMaxWidth().padding(horizontal = ScreenMargin, vertical = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                pinned.forEach { buttons ->
-                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        buttons.forEach { RenderButton(it, ::action, Modifier.weight(1f)) }
-                                    }
-                                }
-                                footer.forms.values.forEach { it() }
-                            }
-                        }
-                        if (tabs.isNotEmpty()) {
-                            val selected = activeTab(path, tabs, current?.active)
-                            NavigationBar(
-                                containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp,
-                                windowInsets = WindowInsets(0, 0, 0, 0)
-                            ) {
-                                tabs.forEach { tab ->
-                                    val target = requireNotNull(tab.string("target"))
-                                    NavigationBarItem(
-                                        selected = selected == target,
-                                        onClick = { if (path != target || navigator.size > 1) navigator = arrayListOf(target) },
-                                        icon = {
-                                            BadgedBox(badge = {
-                                                tab.obj("badge")?.let { badge ->
-                                                    val (background, foreground) = badgeColors(badge.string("tone"))
-                                                    val label = badge.string("label").orEmpty()
-                                                    if (label.isBlank()) Badge(containerColor = foreground)
-                                                    else Badge(containerColor = foreground, contentColor = background) {
-                                                        Text(label)
-                                                    }
-                                                }
-                                            }) {
-                                                Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
-                                                    icon(tab.string("icon"))?.let { Icon(it, null) }
-                                                }
+            containerColor = MaterialTheme.colorScheme.background,
+            bottomBar = {
+                if (document == null &&
+                                (tabs.isNotEmpty() ||
+                                        pinned.isNotEmpty() ||
+                                        footer.forms.isNotEmpty())
+                ) {
+                    Surface(color = MaterialTheme.colorScheme.surface) {
+                        Column(Modifier.navigationBarsPadding().imePadding()) {
+                            HorizontalDivider(color = Border)
+                            if (pinned.isNotEmpty() || footer.forms.isNotEmpty()) {
+                                Column(
+                                        Modifier.fillMaxWidth()
+                                                .padding(
+                                                        horizontal = ScreenMargin,
+                                                        vertical = 8.dp
+                                                ),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    pinned.forEach { buttons ->
+                                        Row(
+                                                Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            buttons.forEach {
+                                                RenderButton(it, ::action, Modifier.weight(1f))
                                             }
-                                        },
-                                        label = { Text(tab.string("label").orEmpty()) }
-                                    )
+                                        }
+                                    }
+                                    footer.forms.values.forEach { it() }
+                                }
+                            }
+                            if (tabs.isNotEmpty()) {
+                                val selected = activeTab(path, tabs, current?.active)
+                                NavigationBar(
+                                        containerColor = MaterialTheme.colorScheme.surface,
+                                        tonalElevation = 0.dp,
+                                        windowInsets = WindowInsets(0, 0, 0, 0)
+                                ) {
+                                    tabs.forEach { tab ->
+                                        val target = requireNotNull(tab.string("target"))
+                                        NavigationBarItem(
+                                                selected = selected == target,
+                                                onClick = {
+                                                    if (path != target || navigator.size > 1)
+                                                            navigator = arrayListOf(target)
+                                                },
+                                                icon = {
+                                                    BadgedBox(
+                                                            badge = {
+                                                                tab.obj("badge")?.let { badge ->
+                                                                    val (background, foreground) =
+                                                                            badgeColors(
+                                                                                    badge.string(
+                                                                                            "tone"
+                                                                                    )
+                                                                            )
+                                                                    val label =
+                                                                            badge.string("label")
+                                                                                    .orEmpty()
+                                                                    if (label.isBlank())
+                                                                            Badge(
+                                                                                    containerColor =
+                                                                                            foreground
+                                                                            )
+                                                                    else
+                                                                            Badge(
+                                                                                    containerColor =
+                                                                                            foreground,
+                                                                                    contentColor =
+                                                                                            background
+                                                                            ) { Text(label) }
+                                                                }
+                                                            }
+                                                    ) {
+                                                        Box(
+                                                                Modifier.size(24.dp),
+                                                                contentAlignment = Alignment.Center
+                                                        ) {
+                                                            icon(tab.string("icon"))?.let {
+                                                                Icon(it, null)
+                                                            }
+                                                        }
+                                                    }
+                                                },
+                                                label = { Text(tab.string("label").orEmpty()) }
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
-        },
-        snackbarHost = { SnackbarHost(snack) }
+            },
+            snackbarHost = { SnackbarHost(snack) }
     ) { padding ->
         BoxWithConstraints(Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize()) {
             val viewportHeight = maxHeight
@@ -271,15 +361,23 @@ internal fun Application(http: Http, wake: Int) {
                 val centered = current?.centered == true && document == null
                 val minContentHeight = if (centered) maxHeight else 0.dp
                 Column(
-                    Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
-                        .heightIn(min = minContentHeight).padding(ScreenMargin),
-                    verticalArrangement = Arrangement.spacedBy(16.dp, if (centered) Alignment.CenterVertically else Alignment.Top)
+                        Modifier.fillMaxWidth()
+                                .verticalScroll(rememberScrollState())
+                                .heightIn(min = minContentHeight)
+                                .padding(ScreenMargin),
+                        verticalArrangement =
+                                Arrangement.spacedBy(
+                                        16.dp,
+                                        if (centered) Alignment.CenterVertically else Alignment.Top
+                                )
                 ) {
+                    if (pending > 0 && !loggingOut) OfflineBanner(pending)
                     if (document != null) {
                         ScreenHeading("Document", null, false)
                         PdfViewer(http, document, session, height = viewportHeight)
                     } else {
-                        if (current != null) ScreenHeading(current.title, current.subtitle, centered)
+                        if (current != null)
+                                ScreenHeading(current.title, current.subtitle, centered)
                         if (failure != null && !loggingOut) {
                             Text(failure.orEmpty(), color = MaterialTheme.colorScheme.error)
                             ActionButton("Réessayer") { revision++ }
@@ -287,25 +385,59 @@ internal fun Application(http: Http, wake: Int) {
                             CircularProgressIndicator(Modifier.align(Alignment.CenterHorizontally))
                         }
                         if (current != null) {
-                            RenderElements(elements, RenderContext(http, session, ::action,
-                                { target -> if (target != path) navigator = ArrayList(navigator.dropLast(1) + target) },
-                                ::submit, ::applyResult, footer, pinForms, viewportHeight))
+                            RenderElements(
+                                    elements,
+                                    RenderContext(
+                                            http,
+                                            session,
+                                            ::action,
+                                            { target ->
+                                                if (target != path)
+                                                        navigator =
+                                                                ArrayList(
+                                                                        navigator.dropLast(1) +
+                                                                                target
+                                                                )
+                                            },
+                                            ::submit,
+                                            ::applyResult,
+                                            footer,
+                                            drafts,
+                                            pinForms,
+                                            viewportHeight
+                                    )
+                            )
                         }
                     }
                 }
             }
         }
     }
-    confirm?.let { pending ->
+    confirm?.let { dialog ->
         fun resolve(accepted: Boolean) {
             confirm = null
-            action(pending.resolve(accepted))
+            action(dialog.resolve(accepted))
         }
         AlertDialog(
-            onDismissRequest = { resolve(false) },
-            text = { Text(pending.message) },
-            confirmButton = { TextButton(onClick = { resolve(true) }) { Text("Confirmer") } },
-            dismissButton = { TextButton(onClick = { resolve(false) }) { Text("Annuler") } }
+                onDismissRequest = { resolve(false) },
+                text = { Text(dialog.message) },
+                confirmButton = { TextButton(onClick = { resolve(true) }) { Text("Confirmer") } },
+                dismissButton = { TextButton(onClick = { resolve(false) }) { Text("Annuler") } }
+        )
+    }
+}
+
+@Composable
+private fun OfflineBanner(count: Int) {
+    Surface(
+            color = MaterialTheme.colorScheme.secondaryContainer,
+            shape = CardShape,
+            modifier = Modifier.fillMaxWidth()
+    ) {
+        Text(
+                "Hors connexion — $count modification${if (count > 1) "s" else ""} en attente",
+                Modifier.padding(12.dp),
+                style = MaterialTheme.typography.bodySmall
         )
     }
 }
@@ -314,10 +446,20 @@ internal fun Application(http: Http, wake: Int) {
 private fun ScreenHeading(title: String, subtitle: String?, centered: Boolean) {
     val align = if (centered) TextAlign.Center else TextAlign.Start
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(title, Modifier.fillMaxWidth(), textAlign = align, style = MaterialTheme.typography.headlineSmall)
+        Text(
+                title,
+                Modifier.fillMaxWidth(),
+                textAlign = align,
+                style = MaterialTheme.typography.headlineSmall
+        )
         subtitle?.let {
-            Text(it, Modifier.fillMaxWidth(), textAlign = align, style = MaterialTheme.typography.bodyMedium,
-                color = SecondaryText)
+            Text(
+                    it,
+                    Modifier.fillMaxWidth(),
+                    textAlign = align,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = SecondaryText
+            )
         }
     }
 }
