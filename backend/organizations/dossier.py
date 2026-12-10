@@ -12,7 +12,7 @@ from ui.elements import alert, button, card, chips, field, row, text
 from ui.format import date_fr
 from ui.inputs import CIN_NUMBER, NAME, PHONE, PatternField, normalize_phone
 from ui.registry import screen
-from ui.workflow import command_button, endpoint, form_errors, image_file, invalid, link, navigate, page, photo, submission, success
+from ui.workflow import command_button, endpoint, form_errors, image_file, invalid, link, navigate, page, photo, remember, replayed, submission, success
 
 from .access import active_tenants, is_tenant, owned_property
 from .models import Guarantor, OrganizationMembership, TenantProfile
@@ -245,7 +245,7 @@ def guarantor_screen(request, guarantor_id=None):
     ])
     elements = [submission("garant", fields, f"{root}/{guarantor_id}" if guarantor else root,
                            method="PUT" if guarantor else "POST",
-                           label="Enregistrer" if guarantor else "Ajouter ce garant", cancel=True)]
+                           label="Enregistrer" if guarantor else "Ajouter ce garant", offline=True, cancel=True)]
     if guarantor:
         elements.append(command_button("Supprimer ce garant", f"{root}/{guarantor_id}/supprimer",
                                        "danger", message="Supprimer ce garant ?"))
@@ -268,7 +268,14 @@ def save_guarantor(request, guarantor_id=None, *, delete=False):
     return success("Garant enregistré.", next_action={"type": "back", "count": 1})
 
 
-create_guarantor = endpoint("POST")(save_guarantor)
+@endpoint("POST")
+def create_guarantor(request):
+    if replayed(request):
+        return success("Garant enregistré.", next_action={"type": "back", "count": 1})
+    response = save_guarantor(request)
+    if response.status_code == 200:
+        remember(request)
+    return response
 
 
 @endpoint(("PUT", "DELETE"))
@@ -304,7 +311,7 @@ def owner_dossier_screen(request, property_id, membership_id):
     if profile.status == Status.PENDING:
         subtitle = f"Envoyé le {short_date(profile.submitted_at)} · à valider"
         root = f"biens/{property_id}/locataires/{membership_id}/dossier"
-        elements += [command_button("Valider le dossier", f"dossiers/{membership_id}/valider",
+        elements += [command_button("Valider le dossier", f"dossiers/{membership_id}/valider", offline=True,
                                     message=f"Valider le dossier de {name} ?", pinned=True),
                      link("Refuser", f"{root}/refuser", "danger_outline", pinned=True)]
     elif profile.decided_at:
@@ -323,7 +330,7 @@ def reject_dossier_screen(request, property_id, membership_id):
             field("reason", "Motif", "textarea", True, placeholder="Expliquez ce qu'il faut corriger…",
                   hint="Le locataire verra ce message."),
             chips("reason", ["Photo illisible", "Informations incomplètes", "CIN non conforme"]),
-        ], f"dossiers/{membership_id}/refuser", label="Refuser le dossier", tone="danger", cancel=True),
+        ], f"dossiers/{membership_id}/refuser", label="Refuser le dossier", tone="danger", offline=True, cancel=True),
     ], subtitle=profile.membership.account.full_name)
 
 

@@ -467,7 +467,7 @@ def payment_screen(request, payment_id):
         lines = [f"Décidé le {date_fr(localdate(row.decided_at))}"] if row.decided_at else []
         if row.status == Payment.Status.REJECTED and row.reject_reason:
             lines.append(f"Motif : {row.reject_reason}")
-        buttons = [command_button("Accepter", f"paiements/{row.pk}/accepter", message=(
+        buttons = [command_button("Accepter", f"paiements/{row.pk}/accepter", offline=True, message=(
                        f"Accepter le paiement de {mois_annee(row.rent_due.period)} ({montant(row.amount)}) ?")),
                    link("Refuser", f"paiements/{row.pk}/refuser?mois={row.pk}", "danger_outline")] \
             if owner and row.status == Payment.Status.DECLARED else None
@@ -476,7 +476,7 @@ def payment_screen(request, payment_id):
                              tone="error" if row.status == Payment.Status.REJECTED else None))
     if owner and pending:
         elements.extend([
-            command_button("Tout accepter", f"paiements/{payment.pk}/accepter-tout", message=(
+            command_button("Tout accepter", f"paiements/{payment.pk}/accepter-tout", offline=True, message=(
                 f"Accepter les {len(pending)} mois en attente ({montant(sum(row.amount for row in pending))}) ?")),
             link("Tout refuser", f"paiements/{payment.pk}/refuser", "danger_outline"),
         ])

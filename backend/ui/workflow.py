@@ -1,5 +1,6 @@
 from collections.abc import Mapping
 from functools import wraps
+from uuid import UUID
 
 from django.http import FileResponse, Http404, JsonResponse
 from rest_framework.authentication import TokenAuthentication
@@ -8,6 +9,7 @@ from rest_framework.exceptions import ParseError
 from rest_framework.permissions import AllowAny, IsAuthenticated
 
 from .elements import button, form, screen_response
+from .models import RequestKey
 
 
 DASHBOARD = "tableau-de-bord"
@@ -21,19 +23,26 @@ def link(label, path, variant="primary", *, pinned=None):
     return button(label, navigate(path), variant, pinned=pinned)
 
 
-def command_button(label, path, variant="primary", *, message=None, pinned=None):
+def command_button(label, path, variant="primary", *, message=None, pinned=None, offline=False, optimistic=None):
     action = {"type": "submit", "endpoint": f"/api/{path}", "method": "POST"}
+    if offline:
+        action["offline_queue"] = True
+    if optimistic is not None:
+        action["optimistic"] = optimistic
     if message:
         action = {"type": "confirm", "message": message, "then": action}
     return button(label, action, variant, pinned=pinned)
 
 
-def submission(name, fields, endpoint, *, label="Enregistrer", method="POST", offline=False, cancel=False, tone=None):
+def submission(name, fields, endpoint, *, label="Enregistrer", method="POST", offline=False, cancel=False, tone=None,
+               optimistic=None):
     submit = {
         "label": label, "endpoint": f"/api/{endpoint}", "method": method, "offline_queue": offline,
     }
     if tone:
         submit["tone"] = tone
+    if optimistic is not None:
+        submit["optimistic"] = optimistic
     return form(name, fields, submit, cancel={"label": "Annuler"} if cancel else None)
 
 
@@ -59,6 +68,25 @@ def page(name, title, elements, *, tenant=False, active=None, subtitle=None, lay
 
 def invalid(errors, *, message="Vérifiez le formulaire."):
     return JsonResponse({"ok": False, "message": message, "errors": errors}, status=400)
+
+
+def replay_key(request):
+    try:
+        return UUID(str(request.data.get("request_id")))
+    except (ValueError, TypeError):
+        return None
+
+
+def replayed(request):
+    key = replay_key(request)
+    return (key is not None and request.user.is_authenticated
+            and RequestKey.objects.filter(account=request.user, key=key).exists())
+
+
+def remember(request):
+    key = replay_key(request)
+    if key is not None and request.user.is_authenticated:
+        RequestKey.objects.get_or_create(account=request.user, key=key)
 
 
 def form_errors(bound_form):

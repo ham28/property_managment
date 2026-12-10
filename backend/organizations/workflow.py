@@ -7,7 +7,7 @@ from django.utils.timezone import now
 from accounts.models import Account
 from accounts.workflow import RegisterForm, account_fields, accounts_with_phone
 from ui.registry import screen
-from ui.workflow import endpoint, form_errors, invalid, page, submission, success
+from ui.workflow import endpoint, form_errors, invalid, page, remember, replayed, submission, success
 
 from .access import TENANT_GROUP, owned_organization, owned_property, require_owner
 from .models import Organization, OrganizationMembership, TenantProfile
@@ -43,6 +43,8 @@ def tenant_create_screen(request, property_id):
 
 @endpoint("POST")
 def create_tenant(request, organization_id):
+    if replayed(request):
+        return success("Compte créé.", "biens")
     organization = owned_organization(request.user, organization_id)
     properties = organization.property_set.filter(archived_at__isnull=True)
     property_id = request.query_params.get("bien", request.data.get("property_id"))
@@ -78,4 +80,5 @@ def create_tenant(request, organization_id):
             or organization.organizationmembership_set.filter(invited_phone=data["phone"], removed_at__isnull=True).exists()):
             return invalid({"phone": "Ce numéro est déjà utilisé."})
         raise
+    remember(request)
     return success(f"Compte de {account.full_name} créé.", f"biens/{property.pk}" if property else "biens")

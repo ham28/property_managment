@@ -18,7 +18,7 @@ from ui.elements import button, card, field, list_, row, text
 from ui.format import date_fr, montant
 from ui.inputs import RENT, ROOMS, SURFACE, MoneyField, days
 from ui.registry import screen
-from ui.workflow import DASHBOARD, command_button, endpoint, form_errors, image_file, invalid, link, navigate, page, photo, submission, success
+from ui.workflow import DASHBOARD, command_button, endpoint, form_errors, image_file, invalid, link, navigate, page, photo, remember, replayed, submission, success
 
 from .inventory import inventory_locked, lock_inventory, require_editable_inventory
 from .models import Property, PropertyItem
@@ -124,7 +124,7 @@ def property_screen(request, property_id):
         *([text(lease.get_status_display()), link("Voir le contrat", f"baux/{lease.pk}")] if lease else
           [link("Créer le contrat", f"{root}/contrat/nouveau")]),
         link("Modifier le bien", f"{root}/modifier", "secondary"),
-        command_button("Supprimer le bien", f"{root}/archiver", "danger_outline",
+        command_button("Supprimer le bien", f"{root}/archiver", "danger_outline", offline=True,
                        message=f"Supprimer {item.name} ? Le bien sera retiré de la liste, son historique est conservé."),
     ], subtitle=item.address)
 
@@ -214,7 +214,8 @@ def property_fields(item=None):
 def property_create_screen(request):
     organization = get_or_create_default_organization(request.user)
     return page("bien_creation", "Ajouter un bien", [
-        submission("bien", property_fields(), f"organisations/{organization.pk}/biens", label="Ajouter le bien", cancel=True),
+        submission("bien", property_fields(), f"organisations/{organization.pk}/biens", label="Ajouter le bien",
+                   offline=True, cancel=True),
     ])
 
 
@@ -222,7 +223,7 @@ def property_create_screen(request):
 def property_edit_screen(request, property_id):
     item = owned_property(request.user, property_id)
     return page("bien_modification", "Modifier le bien", [
-        submission("bien", property_fields(item), f"biens/{item.pk}", method="PUT", cancel=True),
+        submission("bien", property_fields(item), f"biens/{item.pk}", method="PUT", offline=True, cancel=True),
     ])
 
 
@@ -240,7 +241,7 @@ def item_screen(request, property_id, item_id=None):
             field("description", "Description de l'état", "textarea", value=entry.description if entry else None,
                   placeholder="Ex. Deux battants. Vitrage intact.")],
             f"{endpoint_path}/{entry.pk}" if entry else endpoint_path, method="PUT" if entry else "POST",
-            label="Enregistrer" if entry else "Ajouter à l'état des lieux", cancel=True),
+            label="Enregistrer" if entry else "Ajouter à l'état des lieux", offline=True, cancel=True),
     ], subtitle="Modifier un élément du bien" if entry else "Ajouter un élément du bien")
 
 
@@ -259,8 +260,13 @@ def save_property(request, item):
 
 @endpoint("POST")
 def create_property(request, organization_id):
+    if replayed(request):
+        return success("Bien enregistré.", "biens")
     organization = owned_organization(request.user, organization_id)
-    return save_property(request, Property(organization=organization))
+    response = save_property(request, Property(organization=organization))
+    if response.status_code == 200:
+        remember(request)
+    return response
 
 
 @endpoint("PUT")
@@ -270,7 +276,12 @@ def update_property(request, property_id):
 
 @endpoint("POST")
 def create_item(request, property_id):
-    return save_item(request, property_id)
+    if replayed(request):
+        return success("Élément ajouté.", f"biens/{property_id}")
+    response = save_item(request, property_id)
+    if response.status_code == 200:
+        remember(request)
+    return response
 
 
 @endpoint("PUT")

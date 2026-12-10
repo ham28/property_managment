@@ -92,3 +92,11 @@ Actions : navigate accepte "reset":true (vide la pile et affiche target comme é
 
 ## Ajouts v1.7
 table : la première colonne (nom + sous-titre) reste fixe à gauche ; les autres colonnes (et leur en-tête) défilent horizontalement ensemble. L'ordre des colonnes est celui envoyé par le serveur.
+
+## Ajouts v1.8
+Toute action de type submit (form.submit ou button.action) peut porter :
+- offline_queue:true : hors réseau, l'action est mise en file locale puis rejouée au retour du réseau ; les actions sans cet indicateur échouent normalement.
+- request_id : UUID que le client ajoute au corps de la requête ; le serveur ignore toute répétition du même request_id (rejeu sans doublon). Il est ajouté automatiquement, pas dans le formulaire.
+- optimistic : liste d'opérations {"path":"<JSON Pointer>","value":<valeur>} appliquées au JSON de l'écran en cache dès la mise en file, pour un affichage immédiat. Le client les retire si le serveur répond 4xx, et les remplace par les données serveur après synchronisation. Le serveur reste seul juge de l'état réel.
+Statut d'un élément en file : en attente, envoyé, refusé (avec le message serveur). L'écran « Modifications en attente » liste ces éléments et propose « Corriger » ou « Supprimer ».
+Interdit hors ligne : première connexion, inscription (aucun écran en cache).

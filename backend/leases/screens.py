@@ -58,7 +58,8 @@ def create_screen(request, property_id):
     selected = int(selected) if selected and selected.isdigit() else None
     return page("bail_creation", "Créer le contrat", [
         progress(50), card("Bien", lines=[property.name]),
-        submission("bail", lease_fields(property, selected_tenant=selected), f"properties/{property.pk}/leases", label="Continuer", cancel=True),
+        submission("bail", lease_fields(property, selected_tenant=selected), f"properties/{property.pk}/leases",
+                   label="Continuer", offline=True, cancel=True),
     ], subtitle="Étape 1 sur 2 · Conditions")
 
 
@@ -67,7 +68,8 @@ def edit_screen(request, lease_id):
     lease = draft_lease(request.user, lease_id)
     return page("bail_modification", "Modifier le bail", [
         text(lease.property.name, "subtitle"),
-        submission("bail", lease_fields(lease.property, lease), f"leases/{lease.pk}", method="PUT", cancel=True),
+        submission("bail", lease_fields(lease.property, lease), f"leases/{lease.pk}", method="PUT",
+                   offline=True, cancel=True),
     ])
 
 
@@ -92,7 +94,8 @@ def notice_response_controls(lease, account):
         return []
     name = lease.landlord.full_name if lease.terminated_by_id == lease.tenant.account_id else lease.tenant.account.full_name
     root = f"baux/{lease.pk}/conge"
-    return [command_button("Accepter le congé", f"{root}/accepter", message=f"Accepter le congé de {name} ?", pinned=True),
+    return [command_button("Accepter le congé", f"{root}/accepter", message=f"Accepter le congé de {name} ?",
+                           offline=True, pinned=True),
             link("Refuser", f"{root}/refuser", "danger_outline", pinned=True)]
 
 
@@ -102,7 +105,7 @@ def ending_actions(lease, today):
     if lease.status == Lease.Status.ACTIVE:
         actions.append(link("Donner congé", f"{root}/conge", "danger_outline"))
     if can_renew(lease, today):
-        actions.append(command_button("Renouveler le contrat", f"{root}/renouveler"))
+        actions.append(command_button("Renouveler le contrat", f"{root}/renouveler", offline=True))
     if lease.status == Lease.Status.EXPIRED:
         actions.append(command_button("Terminer le contrat", f"{root}/terminer", "secondary"))
     return actions
@@ -188,7 +191,7 @@ def notice_screen(request, lease_id):
                   hint=f"Au plus tôt le {date_fr(earliest)}"),
             field("reason", "Motif (facultatif)", "textarea", placeholder="Ex. Déménagement pour le travail"),
         ], f"baux/{lease.pk}/conge", label="Envoyer mon congé" if tenant else "Envoyer le congé",
-            tone="danger", cancel=True),
+            tone="danger", offline=True, cancel=True),
     ], subtitle=lease.property.name)
 
 
@@ -204,7 +207,7 @@ def refuse_notice_screen(request, lease_id):
                   hint=f"{author} verra ce message."),
             {"type": "chips", "fills": "reason", "items": ["Date non adaptée", "Préavis non respecté",
                                                                   "Loyers à régler avant le départ"]}],
-            f"baux/{lease.pk}/conge/refuser", label="Refuser le congé", tone="danger", cancel=True),
+            f"baux/{lease.pk}/conge/refuser", label="Refuser le congé", tone="danger", offline=True, cancel=True),
     ], subtitle=lease.tenant.account.full_name if lease.terminated_by_id == lease.tenant.account_id else lease.landlord.full_name)
 
 
@@ -223,7 +226,7 @@ def review_screen(request, lease_id):
     return contract_page(request, "bail_relecture", "Relire le contrat", [
         preview_element(lease, exportable=False),
         link("Modifier", f"{root}/modifier", "secondary"),
-        submission("envoi", [], f"leases/{lease.pk}/send", label="Envoyer pour signature", tone="primary"),
+        submission("envoi", [], f"leases/{lease.pk}/send", label="Envoyer pour signature", tone="primary", offline=True),
     ], subtitle="Étape 2 sur 2 · Relecture")
 
 

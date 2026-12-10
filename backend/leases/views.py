@@ -13,7 +13,7 @@ from rest_framework.exceptions import PermissionDenied
 from organizations.access import owned_leases, owned_property
 from config.time import today
 from properties.inventory import lock_inventory
-from ui.workflow import endpoint, form_errors, invalid, success
+from ui.workflow import endpoint, form_errors, invalid, remember, replayed, success
 from ui.format import date_fr
 
 from .access import draft_lease, eligible_tenants, party_lease, party_leases, party_role
@@ -36,11 +36,14 @@ def locked():
 
 @endpoint("POST")
 def create(request, property_id):
+    if replayed(request):
+        return success("Brouillon créé.")
     property = owned_property(request.user, property_id)
     form = LeaseForm(request.data, instance=Lease(property=property, landlord=request.user))
     if not form.is_valid():
         return form_errors(form)
     lease = form.save()
+    remember(request)
     return success("Brouillon créé.", f"baux/{lease.pk}/relecture")
 
 

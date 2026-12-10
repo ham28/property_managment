@@ -16,7 +16,7 @@ from leases.tests import png
 from organizations.models import Organization, OrganizationMembership, TenantProfile
 from payments.models import Payment
 from payments.services import ensure_rent_dues
-from properties.models import Property
+from properties.models import Property, PropertyItem
 from ui.format import date_fr
 from ui.test_workflow import client_for
 
@@ -137,6 +137,53 @@ class ContractAndDossierTests(TestCase):
         cin = next(node for node in form["fields"] if node.get("key") == "cin_number")
         self.assertEqual(cin["value"], "012345678901")
         self.assertTrue(form["submit"]["offline_queue"])
+
+    def test_creation_replays_are_idempotent(self):
+        organization = self.home.organization_id
+        bien = {"name": "Villa replay", "kind": Property.Kind.HOUSE, "address": "Antananarivo",
+                "rent_amount": "500", "due_day": 10, "request_id": "11111111-0000-4000-8000-000000000001"}
+        path = f"/api/organisations/{organization}/biens"
+        self.assertEqual(self.owner_api.post(path, bien, format="json").status_code, 200)
+        self.assertEqual(self.owner_api.post(path, bien, format="json").status_code, 200)
+        self.assertEqual(Property.objects.filter(name="Villa replay").count(), 1)
+
+        element = {"label": "Porte replay", "description": "Bois",
+                   "request_id": "11111111-0000-4000-8000-000000000002"}
+        path = f"/api/biens/{self.home.pk}/elements"
+        self.assertEqual(self.owner_api.post(path, element, format="json").status_code, 200)
+        self.assertEqual(self.owner_api.post(path, element, format="json").status_code, 200)
+        self.assertEqual(PropertyItem.objects.filter(property=self.home, label="Porte replay").count(), 1)
+
+        locataire = {"full_name": "Locataire Replay", "phone": "0341234567", "password": "secret123",
+                     "request_id": "11111111-0000-4000-8000-000000000003"}
+        path = f"/api/organisations/{organization}/locataires"
+        self.assertEqual(self.owner_api.post(path, locataire, format="json").status_code, 200)
+        self.assertEqual(self.owner_api.post(path, locataire, format="json").status_code, 200)
+        self.assertEqual(Account.objects.filter(phone="0341234567").count(), 1)
+
+        garant = {"full_name": "Garant Replay", "phone": "034 00 000 11", "address": "Antananarivo",
+                  "cin_number": "012345678901", "relation": "other", "relation_other": "Voisin",
+                  "request_id": "11111111-0000-4000-8000-000000000004"}
+        path = "/api/mon-dossier/garants"
+        self.assertEqual(self.tenant_api.post(path, garant, format="json").status_code, 200)
+        self.assertEqual(self.tenant_api.post(path, garant, format="json").status_code, 200)
+        self.assertEqual(self.profile.guarantors.filter(full_name="Garant Replay").count(), 1)
+
+        bail = {"tenant": self.member.pk, "start_date": self.today.replace(day=1).isoformat(),
+                "rent_amount": "500", "deposit_amount": "250", "due_day": 15, "duration": "fixed",
+                "end_date": add_months(self.today, 4).isoformat(),
+                "request_id": "11111111-0000-4000-8000-000000000005"}
+        self.assertEqual(self.owner_api.post(self.contract_url, bail, format="json").status_code, 200)
+        self.assertEqual(self.owner_api.post(self.contract_url, bail, format="json").status_code, 200)
+        self.assertEqual(Lease.objects.filter(property=self.home).count(), 1)
+
+    def test_offline_flags_on_key_screens(self):
+        bien = self.owner_api.get("/api/ui/biens/nouveau").json()
+        self.assertTrue(next(node for node in bien["elements"] if node["type"] == "form")["submit"]["offline_queue"])
+        contrat = self.owner_api.get(f"/api/ui/biens/{self.home.pk}/contrat/nouveau").json()
+        self.assertTrue(next(node for node in contrat["elements"] if node["type"] == "form")["submit"]["offline_queue"])
+        locataire = self.owner_api.get(f"/api/ui/biens/{self.home.pk}/locataires/nouveau").json()
+        self.assertFalse(next(node for node in locataire["elements"] if node["type"] == "form")["submit"]["offline_queue"])
 
     def make_lease(self, *, open_=False, end=None):
         payload = {"tenant": self.member.pk, "start_date": self.today.replace(day=1).isoformat(),
