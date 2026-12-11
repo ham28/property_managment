@@ -60,6 +60,17 @@ internal class Http(private val context: Context) {
 
     fun queue(session: String?) = storage.queue(session)
 
+    fun protect(session: String?, paths: Set<String>) = storage.protect(session, paths)
+
+    fun offlineReady(session: String?) = storage.offlineReady(session)
+
+    fun markOfflineReady(session: String?) = storage.markOfflineReady(session)
+
+    fun pendingExplore(session: String?) = storage.pendingExplore(session)
+
+    fun rememberExplore(session: String?, pending: List<String>) =
+            storage.rememberExplore(session, pending)
+
     @OptIn(ExperimentalCoilApi::class)
     fun logout(session: String?) {
         storage.logout()

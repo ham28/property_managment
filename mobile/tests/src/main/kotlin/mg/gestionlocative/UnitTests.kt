@@ -684,6 +684,237 @@ private fun tableFocusColumn() {
         check(legacy.tableFocusColumn() == null)
 }
 
+private fun exploration() {
+        val graph =
+                mapOf(
+                        "/a" to (listOf("/b", "/c") to listOf("/f")),
+                        "/b" to (listOf("/d") to emptyList()),
+                        "/c" to (emptyList<String>() to listOf("/e")),
+                        "/d" to (emptyList<String>() to emptyList()),
+                        "/e" to (emptyList<String>() to emptyList()),
+                        "/f" to (emptyList<String>() to emptyList())
+                )
+        val loaded = mutableListOf<String>()
+        val bounded =
+                reach(
+                        seeds = listOf("/a"),
+                        cap = 3,
+                        links = { graph.getValue(it) },
+                        load = {
+                                loaded.add(it)
+                                it
+                        }
+                )
+        check(bounded.explored == 3 && !bounded.complete)
+        check(loaded == listOf("/a", "/b", "/c"))
+        check(bounded.pending == listOf("/d", "/f", "/e"))
+        val resumed =
+                reach(
+                        seeds = bounded.pending,
+                        cap = 10,
+                        links = { graph.getValue(it) },
+                        load = { it }
+                )
+        check(resumed.complete && resumed.pending.isEmpty())
+        val stopped =
+                reach(
+                        seeds = listOf("/a"),
+                        cap = 10,
+                        links = { graph.getValue(it) },
+                        load = { if (it == "/c") null else it }
+                )
+        check(!stopped.complete && stopped.explored == 2)
+        check(stopped.pending.first() == "/c")
+}
+
+private fun deferredLinks() {
+        val body =
+                """{"schema_version":1,"elements":[
+        {"type":"button","action":{"type":"navigate","target":"/api/ui/biens"}},
+        {"type":"filters","options":[{"label":"Tous","target":"/api/ui/home"}]},
+        {"type":"sort","options":[{"label":"Nom","target":"/api/ui/tri"}]}]}"""
+        val (primary, deferred) = Json.parseToJsonElement(body).screenLinks()
+        check(primary == listOf("/api/ui/biens"))
+        check(deferred == listOf("/api/ui/home", "/api/ui/tri"))
+}
+
+private fun cacheProtection() {
+        val directory = createTempDirectory("sdui-protect").toFile()
+        try {
+                val cache = ScreenCache(directory, limit = 2)
+                cache.protect(setOf("/api/ui/home"))
+                val home = File(directory, sha256("/api/ui/home".toByteArray()))
+                home.writeText("""{"body":"Accueil","etag":"v1"}""")
+                home.setLastModified(1000L)
+                val other = File(directory, sha256("/api/ui/autre".toByteArray()))
+                other.writeText("""{"body":"Autre","etag":"v1"}""")
+                other.setLastModified(9000L)
+                cache.read("/api/ui/nouveau") { Reply(200, "Nouveau", "v1") }
+                val names =
+                        directory.listFiles().orEmpty().filter { it.isFile }.map { it.name }.toSet()
+                check(
+                        names ==
+                                setOf(
+                                        sha256("/api/ui/home".toByteArray()),
+                                        sha256("/api/ui/nouveau".toByteArray())
+                                )
+                )
+        } finally {
+                directory.deleteRecursively()
+        }
+}
+
+private fun cacheDate() {
+        val directory = createTempDirectory("sdui-date").toFile()
+        try {
+                var now = 1000L
+                val cache = ScreenCache(directory, clock = { now })
+                cache.read("/api/ui/home") { Reply(200, "Écran", "v1") }
+                check(cache.loadedAt("/api/ui/home") == 1000L)
+                now = 5000L
+                val offline = cache.read("/api/ui/home") { throw IOException() }
+                check(offline.cached && offline.loadedAt == 1000L && offline.body == "Écran")
+                check(cache.read("/api/ui/home") { Reply(304, "") }.code == 200)
+                check(cache.loadedAt("/api/ui/home") == 5000L)
+        } finally {
+                directory.deleteRecursively()
+        }
+}
+
+private fun explorationPercent() {
+        var percent = 0
+        percent = nextPercent(percent, 1, 10)
+        check(percent == 10)
+        percent = nextPercent(percent, 2, 100)
+        check(percent == 10)
+        percent = nextPercent(percent, 50, 100)
+        check(percent == 50)
+        percent = nextPercent(percent, 60, 60)
+        check(percent == 100)
+        percent = nextPercent(percent, 0, 0)
+        check(percent == 100)
+        val graph: Map<String, Pair<List<String>, List<String>>> =
+                mapOf(
+                        "/a" to (listOf("/b", "/c", "/d", "/e") to emptyList()),
+                        "/b" to (emptyList<String>() to emptyList()),
+                        "/c" to (emptyList<String>() to emptyList()),
+                        "/d" to (emptyList<String>() to emptyList()),
+                        "/e" to (emptyList<String>() to emptyList())
+                )
+        var seen = 0
+        val emitted = mutableListOf<Int>()
+        reach(
+                seeds = listOf("/a"),
+                cap = 10,
+                links = { graph.getValue(it) },
+                report = { done, left ->
+                        seen = nextPercent(seen, done, done + left)
+                        emitted.add(seen)
+                },
+                load = { it }
+        )
+        check(emitted == emitted.sorted() && emitted.last() == 100)
+}
+
+private fun refusedElements() {
+        val directory = createTempDirectory("sdui-refuse").toFile()
+        try {
+                val queue = OfflineQueue(directory.resolve("file"))
+                queue.enqueue(
+                        Submission(
+                                "/api/exemple",
+                                "POST",
+                                buildJsonObject { put("request_id", "a") }
+                        )
+                )
+                check(!queue.replay({ Reply(400, """{"ok":false,"message":"Refusée."}""") }))
+                check(queue.pendingCount() == 1 && queue.refusedCount() == 1)
+                check(queue.items().single().state == "error")
+                queue.enqueue(
+                        Submission(
+                                "/api/exemple",
+                                "POST",
+                                buildJsonObject { put("request_id", "b") }
+                        )
+                )
+                check(queue.pendingCount() == 2 && queue.refusedCount() == 1)
+                val refused = queue.items().single { it.state == "error" }
+                check(queue.delete(refused.id) && queue.refusedCount() == 0)
+                check(queue.pendingCount() == 1)
+        } finally {
+                directory.deleteRecursively()
+        }
+}
+
+private fun forcedReplay() {
+        val directory = createTempDirectory("sdui-force").toFile()
+        try {
+                val queue = OfflineQueue(directory.resolve("file"))
+                queue.enqueue(
+                        Submission(
+                                "/api/exemple",
+                                "POST",
+                                buildJsonObject { put("request_id", "a") }
+                        )
+                )
+                queue.enqueue(
+                        Submission(
+                                "/api/exemple",
+                                "POST",
+                                buildJsonObject { put("request_id", "b") }
+                        )
+                )
+                var calls = 0
+                val retry =
+                        queue.replay({
+                                calls++
+                                if (it.values.string("request_id") == "a") Reply(500, "")
+                                else Reply(200, "{}")
+                        })
+                check(retry && calls == 2 && queue.pendingCount() == 1)
+        } finally {
+                directory.deleteRecursively()
+        }
+}
+
+private fun queueLabels() {
+        check(queueLabel("/api/ui/quittances/1/declarer") == "Déclaration de loyer")
+        check(queueLabel("/api/ui/locataires/3/cin/recto") == "Photo de CIN (recto)")
+        check(queueLabel("/api/ui/locataires/3/cin/verso") == "Photo de CIN (verso)")
+        check(queueLabel("/api/ui/baux/9/accepter-tout") == "Acceptation des paiements")
+        check(queueLabel("/api/ui/baux/9/conge/refuser") == "Refus du congé")
+        check(queueLabel("/api/ui/locataires/5/garant") == "Garant")
+        check(queueLabel("/api/inconnu/xyz") == "Modification")
+}
+
+private fun silentEmptyReplay() {
+        val directory = createTempDirectory("sdui-silent").toFile()
+        try {
+                val logs = mutableListOf<String>()
+                val queue = OfflineQueue(directory.resolve("file")) { logs.add(it) }
+                check(!queue.replay({ error("File vide") }) && logs.isEmpty())
+                queue.enqueue(Submission("/api/exemple", "POST", buildJsonObject { put("a", "b") }))
+                logs.clear()
+                check(!queue.replay({ Reply(200, "{}") }))
+                check(logs.count { it == "replay" } == 1)
+        } finally {
+                directory.deleteRecursively()
+        }
+}
+
+private fun preparationMonotonic() {
+        var value = 0
+        val emitted = mutableListOf<Int>()
+        fun advance(done: Int, total: Int) {
+                value = nextPercent(value, done, total)
+                emitted.add(value)
+        }
+        for (step in listOf(0, 15, 40, 80, 120)) advance(step, 120)
+        for (step in listOf(0, 20, 60, 90, 120)) advance(step, 120)
+        check(emitted == emitted.sorted())
+        check(emitted.first() == 0 && emitted.last() == 100)
+}
+
 fun main() {
         val tests =
                 listOf(
@@ -709,7 +940,17 @@ fun main() {
                         "Cibles de préchargement" to ::preloadTargets,
                         "Identifiant de rejeu" to ::freshRequestId,
                         "Colonne focale du tableau" to ::tableFocusColumn,
-                        "Compression photo" to ::photoSizing
+                        "Compression photo" to ::photoSizing,
+                        "Exploration hors ligne" to ::exploration,
+                        "Liens différés" to ::deferredLinks,
+                        "Protection des racines" to ::cacheProtection,
+                        "Date de chargement du cache" to ::cacheDate,
+                        "Pourcentage d’exploration" to ::explorationPercent,
+                        "Compte des éléments refusés" to ::refusedElements,
+                        "Rejeu forcé immédiat" to ::forcedReplay,
+                        "Libellés de la file" to ::queueLabels,
+                        "Rejeu silencieux" to ::silentEmptyReplay,
+                        "Préparation non décroissante" to ::preparationMonotonic
                 )
         val allTests = tests + ("Colonnes récapitulatives" to ::fixedTenantTableColumns)
         allTests.forEach { (name, run) ->

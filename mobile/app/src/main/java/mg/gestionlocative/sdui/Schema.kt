@@ -212,6 +212,30 @@ internal fun JsonElement.screenTargets(): List<String> {
     return targets.distinct()
 }
 
+private val deferredTargetTypes = setOf("filters", "sort", "switcher")
+
+internal fun JsonElement.screenLinks(): Pair<List<String>, List<String>> {
+    val primary = mutableListOf<String>()
+    val deferred = mutableListOf<String>()
+    fun walk(element: JsonElement, secondary: Boolean) {
+        when (element) {
+            is JsonObject -> {
+                (element["target"] as? JsonPrimitive)?.contentOrNull
+                        ?.takeIf { it.startsWith("/api/ui/") }
+                        ?.let {
+                            if (secondary) deferred.add(it) else primary.add(it)
+                        }
+                val nested = secondary || element.type() in deferredTargetTypes
+                element.values.forEach { walk(it, nested) }
+            }
+            is JsonArray -> element.forEach { walk(it, secondary) }
+            else -> Unit
+        }
+    }
+    walk(this, false)
+    return primary.distinct() to deferred.distinct()
+}
+
 internal data class Screen(
         val title: String,
         val subtitle: String?,

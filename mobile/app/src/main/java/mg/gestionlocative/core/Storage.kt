@@ -14,7 +14,10 @@ private fun File.writeAtomically(text: String) {
     val temporary = File(parentFile, ".$name-${UUID.randomUUID()}")
     try {
         temporary.writeText(text)
-        if (!temporary.renameTo(this)) throw IOException("Impossible d’enregistrer le fichier.")
+        if (!temporary.renameTo(this)) {
+            delete()
+            if (!temporary.renameTo(this)) throw IOException("Impossible d’enregistrer le fichier.")
+        }
     } finally {
         temporary.delete()
     }
@@ -24,7 +27,9 @@ internal data class Reply(
         val code: Int,
         val body: String,
         val etag: String? = null,
-        val token: String? = null
+        val token: String? = null,
+        val cached: Boolean = false,
+        val loadedAt: Long? = null
 )
 
 internal data class Attachment(val file: File, val mime: String)
@@ -85,7 +90,57 @@ private fun replyMessage(body: String): String {
     }
 }
 
-internal class ScreenCache(private val directory: File, private val limit: Int = 80) {
+internal const val SCREEN_LIMIT = 400
+
+internal data class Reach(val explored: Int, val pending: List<String>, val complete: Boolean)
+
+internal fun nextPercent(previous: Int, done: Int, total: Int): Int {
+    val value = if (total <= 0) 0 else (done.toLong() * 100 / total).toInt().coerceIn(0, 100)
+    return if (value > previous) value else previous
+}
+
+internal fun reach(
+        seeds: List<String>,
+        cap: Int,
+        links: (String) -> Pair<List<String>, List<String>>,
+        report: (Int, Int) -> Unit = { _, _ -> },
+        load: (String) -> String?
+): Reach {
+    val seen = LinkedHashSet<String>()
+    val primary = ArrayDeque<String>()
+    val secondary = ArrayDeque<String>()
+    for (seed in seeds) if (seen.add(seed)) primary.add(seed)
+    var explored = 0
+    while (explored < cap && (primary.isNotEmpty() || secondary.isNotEmpty())) {
+        val target = if (primary.isNotEmpty()) primary.removeFirst() else secondary.removeFirst()
+        val body = load(target)
+        if (body == null)
+                return Reach(
+                        explored,
+                        listOf(target) + primary.toList() + secondary.toList(),
+                        false
+                )
+        explored++
+        val (high, low) = links(body)
+        for (next in high) if (seen.add(next)) primary.add(next)
+        for (next in low) if (seen.add(next)) secondary.add(next)
+        report(explored, primary.size + secondary.size)
+    }
+    val remaining = primary.toList() + secondary.toList()
+    return Reach(explored, remaining, remaining.isEmpty())
+}
+
+internal class ScreenCache(
+        private val directory: File,
+        private val limit: Int = SCREEN_LIMIT,
+        private val clock: () -> Long = System::currentTimeMillis
+) {
+    private var protectedHashes: Set<String> = emptySet()
+
+    fun protect(paths: Set<String>) {
+        protectedHashes = paths.map { sha256(it.toByteArray()) }.toSet()
+    }
+
     @Synchronized
     fun read(path: String, available: () -> Boolean = { true }, fetch: (String?) -> Reply): Reply {
         if (!available()) throw IOException("La session a changé.")
@@ -98,28 +153,50 @@ internal class ScreenCache(private val directory: File, private val limit: Int =
                     fetch(etag)
                 } catch (failure: IOException) {
                     if (body == null) throw failure
-                    return Reply(200, body, etag)
+                    return Reply(200, body, etag, cached = true, loadedAt = loadedAt(file))
                 }
-        if (response.code == 304 && body != null) return Reply(200, body, etag)
+        if (response.code == 304 && body != null) {
+            store(file, body, etag ?: response.etag)
+            return Reply(200, body, etag)
+        }
         if (response.code == 200 && available()) {
             runCatching {
-                file.writeAtomically(
-                        buildJsonObject {
-                                    put("body", response.body)
-                                    put("etag", response.etag)
-                                }
-                                .toString()
-                )
+                store(file, response.body, response.etag)
                 prune()
             }
         }
         return response
     }
 
+    private fun store(file: File, body: String, etag: String?) {
+        file.writeAtomically(
+                buildJsonObject {
+                            put("body", body)
+                            put("etag", etag)
+                            put("loaded_at", clock())
+                        }
+                        .toString()
+        )
+    }
+
+    internal fun loadedAt(path: String): Long? =
+            loadedAt(File(directory, sha256(path.toByteArray())))
+
+    private fun loadedAt(file: File): Long? {
+        val saved = runCatching { Json.parseToJsonElement(file.readText()).jsonObject }.getOrNull()
+        return (saved?.get("loaded_at") as? JsonPrimitive)?.longOrNull
+    }
+
     private fun prune() {
         val files = directory.listFiles().orEmpty().filter { it.isFile }
         if (files.size <= limit) return
-        files.sortedByDescending(File::lastModified).drop(limit).forEach(File::delete)
+        files.sortedWith(
+                        compareByDescending<File> { it.name in protectedHashes }.thenByDescending {
+                            loadedAt(it) ?: it.lastModified()
+                        }
+                )
+                .drop(limit)
+                .forEach(File::delete)
     }
 
     @Synchronized
@@ -170,8 +247,8 @@ internal class OfflineQueue(private val directory: File, private val log: (Strin
     @Synchronized
     fun replay(send: (Submission) -> Reply, result: (Reply) -> Unit = {}): Boolean {
         if (closed) return false
-        log("replay")
         var retry = false
+        var started = false
         for (folder in directory.listFiles().orEmpty().sortedBy { it.name }) {
             val manifest = File(folder, "demande.json")
             if (!manifest.isFile) {
@@ -179,6 +256,10 @@ internal class OfflineQueue(private val directory: File, private val log: (Strin
                 continue
             }
             if (File(folder, STATUS).isFile) continue
+            if (!started) {
+                log("replay")
+                started = true
+            }
             val json = Json.parseToJsonElement(manifest.readText()).jsonObject
             val files =
                     json.getValue("files").jsonObject.mapValues { (_, value) ->
@@ -198,7 +279,8 @@ internal class OfflineQueue(private val directory: File, private val log: (Strin
             val reply =
                     try {
                         send(submission)
-                    } catch (_: IOException) {
+                    } catch (failure: IOException) {
+                        log("échec réseau ${failure.javaClass.simpleName}")
                         return true
                     }
             log("code ${reply.code}")
@@ -280,6 +362,12 @@ internal class OfflineQueue(private val directory: File, private val log: (Strin
             directory.listFiles().orEmpty().count { File(it, "demande.json").isFile }
 
     @Synchronized
+    fun refusedCount(): Int =
+            directory.listFiles().orEmpty().count {
+                File(it, "demande.json").isFile && File(it, STATUS).isFile
+            }
+
+    @Synchronized
     fun queued(): Map<String, Map<String, Set<String>>> {
         val result = mutableMapOf<String, MutableMap<String, MutableSet<String>>>()
         for (folder in directory.listFiles().orEmpty()) {
@@ -319,8 +407,9 @@ internal class SessionStorage(
         private val scope: (String?) -> String,
         private val log: (String) -> Unit = {}
 ) {
-    private val cache = ScreenCache(File(directory, "ecrans"))
-    private val queueDirectory = File(directory, "file")
+    private val root = directory
+    private val cache = ScreenCache(File(root, "ecrans"))
+    private val queueDirectory = File(root, "file")
     private val queues = mutableMapOf<String, OfflineQueue>()
     var token: String?
         get() = readToken()
@@ -328,6 +417,33 @@ internal class SessionStorage(
 
     fun screen(path: String, session: String?, fetch: (String?) -> Reply) =
             cache.read("${scope(session)}|$path", { token == session }, fetch)
+
+    fun protect(session: String?, paths: Set<String>) =
+            cache.protect(paths.map { "${scope(session)}|$it" }.toSet())
+
+    private fun meta(name: String, session: String?) = File(root, "$name-${scope(session)}")
+
+    fun offlineReady(session: String?): Boolean = meta("pret", session).isFile
+
+    fun markOfflineReady(session: String?) {
+        runCatching { meta("pret", session).writeAtomically("1") }
+    }
+
+    fun pendingExplore(session: String?): List<String> =
+            runCatching {
+                        Json.parseToJsonElement(meta("exploration", session).readText())
+                                .jsonArray
+                                .mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                    }
+                    .getOrDefault(emptyList())
+
+    fun rememberExplore(session: String?, pending: List<String>) {
+        val file = meta("exploration", session)
+        runCatching {
+            if (pending.isEmpty()) file.delete()
+            else file.writeAtomically(JsonArray(pending.map(::JsonPrimitive)).toString())
+        }
+    }
 
     @Synchronized
     fun queue(session: String?): OfflineQueue {
@@ -344,5 +460,11 @@ internal class SessionStorage(
         queues.clear()
         queueDirectory.deleteRecursively()
         cache.clear()
+        root.listFiles()
+                .orEmpty()
+                .filter {
+                    it.isFile && (it.name.startsWith("pret-") || it.name.startsWith("exploration-"))
+                }
+                .forEach(File::delete)
     }
 }
