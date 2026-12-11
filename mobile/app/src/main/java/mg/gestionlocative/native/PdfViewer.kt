@@ -72,7 +72,7 @@ internal fun PdfViewer(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            failure = "Impossible d’ouvrir le document."
+            failure = "Impossible d’ouvrir le document. Il n’est disponible qu’en ligne."
         } finally {
             if (pdf != output) output.delete()
         }

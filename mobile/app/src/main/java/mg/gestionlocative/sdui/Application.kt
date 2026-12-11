@@ -2,6 +2,7 @@ package mg.gestionlocative.sdui
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -15,15 +16,21 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import java.io.IOException
+import java.text.SimpleDateFormat
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import mg.gestionlocative.MainActivity
 import mg.gestionlocative.core.Http
+import mg.gestionlocative.core.QueueItem
 import mg.gestionlocative.core.Submission
 import mg.gestionlocative.native.PdfViewer
+
+private val authScreens = setOf(LOGIN, "/api/ui/register", "/api/ui/register/locataire")
 
 @Composable
 internal fun Application(http: Http, wake: Int) {
@@ -47,6 +54,9 @@ internal fun Application(http: Http, wake: Int) {
     var pending by remember(session) { mutableIntStateOf(0) }
     var queuedValues by
             remember(session) { mutableStateOf(emptyMap<String, Map<String, Set<String>>>()) }
+    var pendingItems by remember(session) { mutableStateOf(emptyList<QueueItem>()) }
+    var deleting by remember { mutableStateOf<QueueItem?>(null) }
+    var logoutWarning by remember { mutableStateOf(false) }
 
     fun refreshPending() {
         val current = session
@@ -56,6 +66,18 @@ internal fun Application(http: Http, wake: Int) {
         queuedValues =
                 if (current == null) emptyMap()
                 else runCatching { http.queue(current).queued() }.getOrDefault(emptyMap())
+        pendingItems =
+                if (current == null) emptyList()
+                else runCatching { http.queue(current).items() }.getOrDefault(emptyList())
+    }
+
+    fun removePending(item: QueueItem) {
+        val current = session ?: return
+        deleting = null
+        scope.launch {
+            withContext(Dispatchers.IO) { http.queue(current).delete(item.id) }
+            refreshPending()
+        }
     }
 
     fun back(count: Int = 1): Boolean {
@@ -99,7 +121,7 @@ internal fun Application(http: Http, wake: Int) {
             is Action.OpenPdf -> pdf = action.url
             is Action.Confirm -> confirm = action
             is Action.Submit -> if (command == null) command = action
-            Action.Logout -> logout(revoke = true)
+            Action.Logout -> if (pending > 0) logoutWarning = true else logout(revoke = true)
             is Action.Share -> {
                 val intent =
                         Intent(Intent.ACTION_SEND)
@@ -152,6 +174,11 @@ internal fun Application(http: Http, wake: Int) {
 
     LaunchedEffect(path, session, revision, loggingOut) {
         if (loggingOut) return@LaunchedEffect
+        if (path == PENDING) {
+            failure = null
+            refreshPending()
+            return@LaunchedEffect
+        }
         failure = null
         refreshPending()
         val loadingSession = session
@@ -169,8 +196,57 @@ internal fun Application(http: Http, wake: Int) {
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            failure = "Impossible de charger l’écran."
+            failure =
+                    if (path in authScreens) "Première connexion : accès à Internet requis."
+                    else "Impossible de charger l’écran."
         }
+    }
+
+    suspend fun preload(limit: Int = 20, depth: Int = 2) {
+        val loadingSession = session ?: return
+        val home =
+                try {
+                    withContext(Dispatchers.IO) { http.screen(HOME, loadingSession) }
+                } catch (_: IOException) {
+                    return
+                }
+        if (home.code != 200) return
+        val seen = linkedSetOf(HOME)
+        val queue = ArrayDeque<Pair<String, Int>>()
+        val bodies = mutableMapOf(HOME to home.body)
+        queue.add(HOME to 0)
+        for (target in Json.parseToJsonElement(home.body).screenTargets()) {
+            if (seen.add(target)) queue.add(target to 0)
+        }
+        var loaded = 0
+        while (queue.isNotEmpty() && loaded < limit) {
+            val (target, level) = queue.removeFirst()
+            var body = bodies.remove(target)
+            if (body == null) {
+                val reply =
+                        try {
+                            withContext(Dispatchers.IO) { http.screen(target, loadingSession) }
+                        } catch (_: IOException) {
+                            return
+                        }
+                body = if (reply.code == 200) reply.body else null
+            }
+            val text = body ?: continue
+            loaded++
+            if (level >= depth) continue
+            for (next in Json.parseToJsonElement(text).screenTargets()) {
+                if (seen.add(next)) queue.add(next to level + 1)
+            }
+        }
+    }
+
+    LaunchedEffect(session, wake, loggingOut) {
+        if (loggingOut || session == null) return@LaunchedEffect
+        try {
+            preload()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {}
     }
 
     suspend fun submit(submission: Submission, offline: Boolean): FormResult {
@@ -263,7 +339,7 @@ internal fun Application(http: Http, wake: Int) {
         onDispose { activity.handleBack = null }
     }
 
-    val current = screen.takeUnless { loggingOut }
+    val current = screen.takeUnless { loggingOut || path == PENDING }
     val document = pdf
     val elements = current?.elements.orEmpty()
     val keyboardOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
@@ -386,8 +462,21 @@ internal fun Application(http: Http, wake: Int) {
                                         if (centered) Alignment.CenterVertically else Alignment.Top
                                 )
                 ) {
-                    if (pending > 0 && !loggingOut) OfflineBanner(pending)
-                    if (document != null) {
+                    if (pending > 0 && !loggingOut && path != PENDING)
+                            OfflineBanner(pending) { navigator = ArrayList(navigator + PENDING) }
+                    if (path == PENDING && document == null) {
+                        ScreenHeading("Modifications en attente", null, false)
+                        if (pendingItems.isEmpty()) {
+                            Text(
+                                    "Aucune modification en attente.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = SecondaryText
+                            )
+                        } else {
+                            pendingItems.forEach { item -> PendingRow(item) { deleting = item } }
+                        }
+                        ActionButton("Retour", "secondary") { back() }
+                    } else if (document != null) {
                         ScreenHeading("Document", null, false)
                         PdfViewer(http, document, session, height = viewportHeight)
                     } else {
@@ -443,20 +532,92 @@ internal fun Application(http: Http, wake: Int) {
                 dismissButton = { TextButton(onClick = { resolve(false) }) { Text("Annuler") } }
         )
     }
+    deleting?.let { item ->
+        AlertDialog(
+                onDismissRequest = { deleting = null },
+                text = { Text("Supprimer « ${item.label} » ?") },
+                confirmButton = {
+                    TextButton(onClick = { removePending(item) }) { Text("Supprimer") }
+                },
+                dismissButton = { TextButton(onClick = { deleting = null }) { Text("Annuler") } }
+        )
+    }
+    if (logoutWarning) {
+        AlertDialog(
+                onDismissRequest = { logoutWarning = false },
+                text = {
+                    Text(
+                            "Des modifications non envoyées seront perdues. Se déconnecter quand même ?"
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                            onClick = {
+                                logoutWarning = false
+                                logout(revoke = true)
+                            }
+                    ) { Text("Se déconnecter") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { logoutWarning = false }) { Text("Annuler") }
+                }
+        )
+    }
 }
 
 @Composable
-private fun OfflineBanner(count: Int) {
+private fun PendingRow(item: QueueItem, onDelete: () -> Unit) {
     Surface(
-            color = MaterialTheme.colorScheme.secondaryContainer,
+            color = MaterialTheme.colorScheme.surface,
             shape = CardShape,
             modifier = Modifier.fillMaxWidth()
     ) {
-        Text(
-                "Hors connexion — $count modification${if (count > 1) "s" else ""} en attente",
-                Modifier.padding(12.dp),
-                style = MaterialTheme.typography.bodySmall
-        )
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(item.label, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                    queueDate(item.created),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SecondaryText
+            )
+            if (item.state == "error") {
+                Text(
+                        item.message ?: "Refusé par le serveur.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                )
+            } else {
+                Text(
+                        "En attente d’envoi",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SecondaryText
+                )
+            }
+            TextButton(onClick = onDelete) { Text("Supprimer") }
+        }
+    }
+}
+
+private fun queueDate(millis: Long) =
+        SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.FRANCE).format(java.util.Date(millis))
+
+@Composable
+private fun OfflineBanner(count: Int, onClick: () -> Unit) {
+    Surface(
+            color = MaterialTheme.colorScheme.secondaryContainer,
+            shape = CardShape,
+            modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                    "Hors connexion — $count modification${if (count > 1) "s" else ""} en attente",
+                    style = MaterialTheme.typography.bodySmall
+            )
+            Text(
+                    "Voir le détail",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SecondaryText
+            )
+        }
     }
 }
 

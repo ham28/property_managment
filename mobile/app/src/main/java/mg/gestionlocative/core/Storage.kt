@@ -40,7 +40,52 @@ internal data class Submission(
         val files: Map<String, Attachment> = emptyMap()
 )
 
-internal class ScreenCache(private val directory: File) {
+internal data class QueueItem(
+        val id: String,
+        val label: String,
+        val created: Long,
+        val state: String,
+        val message: String?
+)
+
+internal fun queueLabel(endpoint: String): String =
+        when {
+            endpoint.contains("cin/recto") -> "Photo de CIN (recto)"
+            endpoint.contains("cin/verso") -> "Photo de CIN (verso)"
+            endpoint.contains("declarer") -> "Déclaration de loyer"
+            endpoint.contains("accepter-tout") -> "Acceptation des paiements"
+            endpoint.contains("accepter") -> "Acceptation de paiement"
+            endpoint.contains("conge/refuser") -> "Refus du congé"
+            endpoint.contains("archiver") -> "Archivage du bien"
+            endpoint.contains("inventaire") -> "État des lieux"
+            endpoint.contains("renouveler") -> "Renouvellement du contrat"
+            endpoint.endsWith("/send") -> "Envoi du contrat"
+            endpoint.contains("/valider") -> "Validation du dossier"
+            endpoint.contains("/refuser") -> "Refus du dossier"
+            endpoint.contains("garant") -> "Garant"
+            endpoint.contains("mon-dossier") -> "Dossier locataire"
+            endpoint.contains("/biens/") -> "Modification du bien"
+            endpoint.contains("/baux/") -> "Modification du contrat"
+            else -> "Modification"
+        }
+
+private const val STATUS = "statut.json"
+
+private fun replyMessage(body: String): String {
+    val root = runCatching { Json.parseToJsonElement(body).jsonObject }.getOrNull()
+    val title =
+            (root?.get("message") as? JsonPrimitive)?.contentOrNull
+                    ?: (root?.get("detail") as? JsonPrimitive)?.contentOrNull
+    val errors =
+            (root?.get("errors") as? JsonObject)?.values.orEmpty().mapNotNull {
+                (it as? JsonPrimitive)?.contentOrNull
+            }
+    return (listOfNotNull(title) + errors).filter(String::isNotBlank).joinToString(" ").ifBlank {
+        "Refusé par le serveur."
+    }
+}
+
+internal class ScreenCache(private val directory: File, private val limit: Int = 80) {
     @Synchronized
     fun read(path: String, available: () -> Boolean = { true }, fetch: (String?) -> Reply): Reply {
         if (!available()) throw IOException("La session a changé.")
@@ -65,9 +110,16 @@ internal class ScreenCache(private val directory: File) {
                                 }
                                 .toString()
                 )
+                prune()
             }
         }
         return response
+    }
+
+    private fun prune() {
+        val files = directory.listFiles().orEmpty().filter { it.isFile }
+        if (files.size <= limit) return
+        files.sortedByDescending(File::lastModified).drop(limit).forEach(File::delete)
     }
 
     @Synchronized
@@ -126,6 +178,7 @@ internal class OfflineQueue(private val directory: File, private val log: (Strin
                 folder.deleteRecursively()
                 continue
             }
+            if (File(folder, STATUS).isFile) continue
             val json = Json.parseToJsonElement(manifest.readText()).jsonObject
             val files =
                     json.getValue("files").jsonObject.mapValues { (_, value) ->
@@ -149,20 +202,77 @@ internal class OfflineQueue(private val directory: File, private val log: (Strin
                         return true
                     }
             log("code ${reply.code}")
-            if (reply.code == 401) continue
-            if (reply.code >= 500 || reply.code in setOf(408, 429)) {
-                retry = true
-                continue
+            when {
+                reply.code == 200 -> {
+                    if (!manifest.delete()) {
+                        retry = true
+                        continue
+                    }
+                    folder.deleteRecursively()
+                    log("delete")
+                    result(reply)
+                }
+                reply.code == 401 -> continue
+                reply.code >= 500 || reply.code in setOf(408, 429) -> retry = true
+                else -> {
+                    runCatching {
+                        File(folder, STATUS)
+                                .writeAtomically(
+                                        buildJsonObject {
+                                                    put("state", "error")
+                                                    put("message", replyMessage(reply.body))
+                                                }
+                                                .toString()
+                                )
+                    }
+                    result(reply)
+                }
             }
-            if (!manifest.delete()) {
-                retry = true
-                continue
-            }
-            folder.deleteRecursively()
-            log("delete")
-            result(reply)
         }
         return retry
+    }
+
+    @Synchronized
+    fun items(): List<QueueItem> =
+            directory
+                    .listFiles()
+                    .orEmpty()
+                    .mapNotNull { folder ->
+                        val manifest = File(folder, "demande.json")
+                        if (!manifest.isFile) return@mapNotNull null
+                        val endpoint =
+                                runCatching {
+                                            Json.parseToJsonElement(manifest.readText())
+                                                    .jsonObject
+                                                    .getValue("endpoint")
+                                                    .jsonPrimitive
+                                                    .content
+                                        }
+                                        .getOrNull()
+                                        ?: return@mapNotNull null
+                        val status =
+                                runCatching {
+                                            Json.parseToJsonElement(File(folder, STATUS).readText())
+                                                    .jsonObject
+                                        }
+                                        .getOrNull()
+                        QueueItem(
+                                folder.name,
+                                queueLabel(endpoint),
+                                folder.name.substringBefore('-').toLongOrNull()
+                                        ?: folder.lastModified(),
+                                (status?.get("state") as? JsonPrimitive)?.contentOrNull
+                                        ?: "pending",
+                                (status?.get("message") as? JsonPrimitive)?.contentOrNull
+                        )
+                    }
+                    .sortedBy(QueueItem::created)
+
+    @Synchronized
+    fun delete(id: String): Boolean {
+        if (id.contains("..") || id.any { it == '/' || it == '\\' }) return false
+        val folder = File(directory, id)
+        return folder.exists() && folder.deleteRecursively()
     }
 
     @Synchronized
@@ -173,6 +283,7 @@ internal class OfflineQueue(private val directory: File, private val log: (Strin
     fun queued(): Map<String, Map<String, Set<String>>> {
         val result = mutableMapOf<String, MutableMap<String, MutableSet<String>>>()
         for (folder in directory.listFiles().orEmpty()) {
+            if (File(folder, STATUS).isFile) continue
             val manifest =
                     runCatching {
                                 Json.parseToJsonElement(File(folder, "demande.json").readText())

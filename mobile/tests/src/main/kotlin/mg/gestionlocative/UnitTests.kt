@@ -1,5 +1,6 @@
 package mg.gestionlocative
 
+import java.io.File
 import java.io.IOException
 import kotlin.io.path.createTempDirectory
 import kotlinx.serialization.json.*
@@ -450,26 +451,22 @@ private fun offlineFailure() {
                 )
                 check(queue.pendingCount() == 1)
                 check(queue.replay({ Reply(500, "") }) && queue.pendingCount() == 1)
-                check(!queue.replay({ Reply(409, "") }) && queue.pendingCount() == 0)
+                check(!queue.replay({ Reply(409, "") }) && queue.pendingCount() == 1)
                 queue.enqueue(
                         Submission(
                                 "/api/exemple",
                                 "POST",
-                                buildJsonObject {
-                                        put("mois", JsonArray(listOf(JsonPrimitive(5))))
-                                }
+                                buildJsonObject { put("mois", JsonArray(listOf(JsonPrimitive(5)))) }
                         )
                 )
                 queue.enqueue(
                         Submission(
                                 "/api/exemple",
                                 "POST",
-                                buildJsonObject {
-                                        put("mois", JsonArray(listOf(JsonPrimitive(6))))
-                                }
+                                buildJsonObject { put("mois", JsonArray(listOf(JsonPrimitive(6)))) }
                         )
                 )
-                check(queue.pendingCount() == 2)
+                check(queue.pendingCount() == 3)
                 check(queue.queued()["/api/exemple"]?.get("mois") == setOf("5", "6"))
                 var calls = 0
                 check(
@@ -478,11 +475,132 @@ private fun offlineFailure() {
                                 Reply(400, """{"ok":false}""")
                         })
                 )
-                check(calls == 2 && queue.pendingCount() == 0)
-                check(queue.queued().isEmpty())
+                check(calls == 2 && queue.pendingCount() == 3)
         } finally {
                 directory.deleteRecursively()
         }
+}
+
+private fun queueRejected() {
+        val directory = createTempDirectory("sdui-refuse").toFile()
+        try {
+                val queue = OfflineQueue(directory.resolve("file"))
+                queue.enqueue(
+                        Submission(
+                                "/api/loyers/declarer",
+                                "POST",
+                                buildJsonObject { put("request_id", "a") }
+                        )
+                )
+                var calls = 0
+                check(
+                        !queue.replay({
+                                calls++
+                                Reply(400, """{"ok":false,"message":"Preuve illisible."}""")
+                        })
+                )
+                check(calls == 1 && queue.pendingCount() == 1)
+                val item = queue.items().single()
+                check(item.state == "error" && item.message == "Preuve illisible.")
+                check(
+                        !queue.replay({
+                                calls++
+                                Reply(200, "{}")
+                        }) && calls == 1
+                )
+                check(queue.pendingCount() == 1)
+                check(queue.delete(item.id) && queue.pendingCount() == 0)
+        } finally {
+                directory.deleteRecursively()
+        }
+}
+
+private fun queueItems() {
+        val directory = createTempDirectory("sdui-items").toFile()
+        try {
+                val queue = OfflineQueue(directory.resolve("file"))
+                val photo = directory.resolve("cin.jpg").apply { writeText("recto") }
+                queue.enqueue(
+                        Submission(
+                                "/api/loyers/declarer",
+                                "POST",
+                                buildJsonObject { put("request_id", "a") }
+                        )
+                )
+                queue.enqueue(
+                        Submission(
+                                "/api/mon-dossier/cin/recto",
+                                "POST",
+                                JsonObject(emptyMap()),
+                                mapOf("file" to Attachment(photo, "image/jpeg"))
+                        )
+                )
+                val labels = queue.items().map(QueueItem::label).toSet()
+                check(labels == setOf("Déclaration de loyer", "Photo de CIN (recto)"))
+                check(
+                        queue.items().all {
+                                it.state == "pending" && it.message == null && it.created > 0
+                        }
+                )
+                val declarer = queue.items().first { it.label == "Déclaration de loyer" }
+                check(queue.delete(declarer.id) && queue.pendingCount() == 1)
+                check(queue.items().single().label == "Photo de CIN (recto)")
+                check(!queue.delete("inconnu"))
+        } finally {
+                directory.deleteRecursively()
+        }
+}
+
+private fun cacheLimit() {
+        val directory = createTempDirectory("sdui-limit").toFile()
+        try {
+                val cache = ScreenCache(directory, limit = 2)
+                listOf("/api/ui/ecran1", "/api/ui/ecran2", "/api/ui/ecran3", "/api/ui/ecran4")
+                        .forEachIndexed { index, path ->
+                                val file = File(directory, sha256(path.toByteArray()))
+                                file.writeText("""{"body":"$path","etag":"v1"}""")
+                                check(file.setLastModified(1000L * (index + 1)))
+                        }
+                check(directory.listFiles().orEmpty().count { it.isFile } == 4)
+                cache.read("/api/ui/nouveau") { Reply(200, "Nouveau", "v1") }
+                val names =
+                        directory.listFiles().orEmpty().filter { it.isFile }.map { it.name }.toSet()
+                check(
+                        names ==
+                                setOf(
+                                        sha256("/api/ui/nouveau".toByteArray()),
+                                        sha256("/api/ui/ecran4".toByteArray())
+                                )
+                )
+        } finally {
+                directory.deleteRecursively()
+        }
+}
+
+private fun preloadTargets() {
+        val body =
+                """{"schema_version":1,"navigation":{"type":"tabs","items":[
+        {"target":"/api/ui/biens"},{"target":"/api/ui/compte"}]},
+        "elements":[
+          {"type":"card","action":{"type":"navigate","target":"/api/ui/biens/1"},
+           "buttons":[{"type":"button","label":"Voir",
+             "action":{"type":"navigate","target":"/api/ui/biens/1/locataires"}}]},
+          {"type":"button","label":"Valider",
+           "action":{"type":"submit","endpoint":"/api/dossiers/1/valider","method":"POST"}},
+          {"type":"filters","options":[{"label":"Tous","target":"/api/ui/home"}]},
+          {"type":"text","value":"/api/ui/inconnu"}]}"""
+        val targets = Json.parseToJsonElement(body).screenTargets()
+        check(
+                targets.toSet() ==
+                        setOf(
+                                "/api/ui/biens",
+                                "/api/ui/compte",
+                                "/api/ui/biens/1",
+                                "/api/ui/biens/1/locataires",
+                                "/api/ui/home"
+                        )
+        )
+        check("/api/dossiers/1/valider" !in targets)
 }
 
 private fun freshRequestId() {
@@ -552,6 +670,20 @@ private fun fixedTenantTableColumns() {
         check(older.tableColumnLayout() == ("Locataire" to listOf("Déc", "Nov")))
 }
 
+private fun tableFocusColumn() {
+        val table =
+                Json.parseToJsonElement(
+                                """{"type":"table","columns":["Locataire","Janv 26","Déc 26"],
+        "focus_column":1,"rows":[]}"""
+                        )
+                        .jsonObject
+        check(table.tableFocusColumn() == 1)
+        val legacy =
+                Json.parseToJsonElement("""{"type":"table","columns":["Locataire"],"rows":[]}""")
+                        .jsonObject
+        check(legacy.tableFocusColumn() == null)
+}
+
 fun main() {
         val tests =
                 listOf(
@@ -571,7 +703,12 @@ fun main() {
                         "Cache ETag" to ::etag,
                         "File hors ligne" to ::queue,
                         "Échec hors ligne" to ::offlineFailure,
+                        "Élément refusé conservé" to ::queueRejected,
+                        "Liste des éléments en file" to ::queueItems,
+                        "Plafond du cache" to ::cacheLimit,
+                        "Cibles de préchargement" to ::preloadTargets,
                         "Identifiant de rejeu" to ::freshRequestId,
+                        "Colonne focale du tableau" to ::tableFocusColumn,
                         "Compression photo" to ::photoSizing
                 )
         val allTests = tests + ("Colonnes récapitulatives" to ::fixedTenantTableColumns)
