@@ -67,7 +67,7 @@ def month_label(period):
 
 def future_periods(dues, today):
     current = f"{today:%Y-%m}"
-    return sorted({due.period for due in dues if due.period > current and (due.paid or due.pending)}, reverse=True)
+    return sorted({due.period for due in dues if due.period > current and (due.paid or due.pending)})
 
 
 def percent(paid, expected):
@@ -270,8 +270,7 @@ def dashboard_screen(request):
 def recap_screen(request):
     today = current_day()
     leases, dues = leased_homes(request.user, today)
-    months = months_to(today)
-    periods = future_periods(dues, today) + [f"{month:%Y-%m}" for month in months]
+    periods = [f"{month:%Y-%m}" for month in reversed(months_to(today))] + future_periods(dues, today)
     cells = defaultdict(dict)
     for due in dues:
         if due.period in periods:
@@ -290,6 +289,7 @@ def recap_screen(request):
                               ]})
     return dashboard_page([
         {"type": "table", "columns": ["Locataire", *[month_label(period) for period in periods]],
+         "focus_column": periods.index(f"{today:%Y-%m}"),
          "rows": sorted(rows.values(), key=lambda row: (row["title"].casefold(), row["subtitle"].casefold())),
          "legend": [
              {"symbol": "paid", "label": "Payé"}, {"symbol": "pending", "label": "À valider"},

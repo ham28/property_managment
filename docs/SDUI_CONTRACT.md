@@ -100,3 +100,7 @@ Toute action de type submit (form.submit ou button.action) peut porter :
 - optimistic : liste d'opérations {"path":"<JSON Pointer>","value":<valeur>} appliquées au JSON de l'écran en cache dès la mise en file, pour un affichage immédiat. Le client les retire si le serveur répond 4xx, et les remplace par les données serveur après synchronisation. Le serveur reste seul juge de l'état réel.
 Statut d'un élément en file : en attente, envoyé, refusé (avec le message serveur). L'écran « Modifications en attente » liste ces éléments et propose « Corriger » ou « Supprimer ».
 Interdit hors ligne : première connexion, inscription (aucun écran en cache).
+
+## Ajouts v1.9
+table : colonnes en ordre chronologique croissant (mois passés à gauche, mois courant, puis mois futurs ayant un paiement en attente ou confirmé ; jamais de mois futur vide).
+focus_column : index (base 0) de la colonne de données du mois courant, la première colonne après la colonne fixe. Au premier affichage du tableau, le client fait défiler horizontalement pour amener cette colonne juste après la colonne fixe ; il ne ré-ancre ni à chaque recomposition ni après un défilement manuel. Champ optionnel : un client qui l'ignore conserve le comportement de la v1.7.

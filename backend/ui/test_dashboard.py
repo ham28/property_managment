@@ -155,15 +155,16 @@ class DashboardTests(TestCase):
         recap = self.get("/recapitulatif")
         switch, table, hint = recap["elements"]
         self.assertTrue(switch["options"][1]["selected"])
-        self.assertEqual(table["columns"], ["Locataire", "Déc 26", "Nov 26", "Oct 26", "Sept 26", "Août 26", "Juil 26",
-                                                   "Juin 26", "Mai 26", "Avr 26", "Mars 26", "Févr 26", "Janv 26"])
+        self.assertEqual(table["columns"], ["Locataire", "Janv 26", "Févr 26", "Mars 26", "Avr 26", "Mai 26",
+                                            "Juin 26", "Juil 26", "Août 26", "Sept 26", "Oct 26", "Nov 26", "Déc 26"])
+        self.assertEqual(table["focus_column"], 11)
         self.assertEqual([entry["symbol"] for entry in table["legend"]], ["paid", "pending", "late", "none"])
         self.assertEqual(hint["value"], "Touchez un nom pour ouvrir la fiche du locataire.")
         by_name = {row["title"]: [item["symbol"] for item in row["cells"]] for row in table["rows"]}
-        self.assertEqual(by_name["Ana R."], ["late", "late", *["none"] * 10])
-        self.assertEqual(by_name["Bina R."][:2], ["pending", "pending"])
-        self.assertEqual(by_name["Céline R."][:2], ["paid", "paid"])
-        self.assertEqual(by_name["Dina R."][0], "none")
+        self.assertEqual(by_name["Ana R."], [*["none"] * 10, "late", "late"])
+        self.assertEqual(by_name["Bina R."][-2:], ["pending", "pending"])
+        self.assertEqual(by_name["Céline R."][-2:], ["paid", "paid"])
+        self.assertEqual(by_name["Dina R."][-1], "none")
         path = table["rows"][0]["action"]["target"]
         self.assertEqual(client_for(self.other_owner).get(path).status_code, 404)
         self.assertEqual(client_for(self.alpha.tenant.account).get(ROOT).status_code, 403)
@@ -183,3 +184,14 @@ class DashboardTests(TestCase):
         TenantProfile.objects.filter(membership=self.alpha.tenant).update(status=TenantProfile.Status.VALIDATED)
         items = self.api.get(path).json()["elements"]
         self.assertEqual([node["title"] for node in items[2:4]], ["Contrat", "Dossier"])
+
+    def test_recap_future_paid_month_appended_right(self):
+        future = RentDue.objects.create(lease=self.alpha, period="2027-01", due_date=date(2027, 1, 5), amount=300)
+        Payment.objects.create(rent_due=future, amount=300, method="Virement", status=Payment.Status.CONFIRMED,
+                               decided_at=make_aware(datetime(2027, 1, 5, 12)), declared_by=self.alpha.tenant.account)
+        table = self.get("/recapitulatif")["elements"][1]
+        self.assertEqual(len(table["columns"]), 14)
+        self.assertEqual(table["columns"][-1], "Janv 27")
+        self.assertEqual(table["focus_column"], 11)
+        ana = next(row for row in table["rows"] if row["title"] == "Ana R.")
+        self.assertEqual(ana["cells"][-1], {"symbol": "paid"})
