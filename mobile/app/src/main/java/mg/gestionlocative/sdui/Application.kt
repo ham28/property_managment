@@ -17,6 +17,7 @@ import androidx.compose.ui.unit.dp
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import mg.gestionlocative.MainActivity
@@ -44,12 +45,17 @@ internal fun Application(http: Http, wake: Int) {
     val scope = rememberCoroutineScope()
     val drafts = remember(session) { FormDrafts() }
     var pending by remember(session) { mutableIntStateOf(0) }
+    var queuedValues by
+            remember(session) { mutableStateOf(emptyMap<String, Map<String, Set<String>>>()) }
 
     fun refreshPending() {
         val current = session
         pending =
                 if (current == null) 0
                 else runCatching { http.queue(current).pendingCount() }.getOrDefault(0)
+        queuedValues =
+                if (current == null) emptyMap()
+                else runCatching { http.queue(current).queued() }.getOrDefault(emptyMap())
     }
 
     fun back(count: Int = 1): Boolean {
@@ -214,24 +220,33 @@ internal fun Application(http: Http, wake: Int) {
     LaunchedEffect(wake, session, loggingOut) {
         if (loggingOut) return@LaunchedEffect
         val replaySession = session
+        var attempt = 0
         try {
-            val replies =
-                    withContext(Dispatchers.IO) {
-                        buildList {
-                            http.queue(replaySession).replay({ http.submit(it, replaySession) }) {
-                                add(it)
+            while (true) {
+                var retry = false
+                val replies =
+                        withContext(Dispatchers.IO) {
+                            buildList {
+                                retry =
+                                        http.queue(replaySession).replay({
+                                                    http.submit(it, replaySession)
+                                                }) { add(it) }
                             }
                         }
-                    }
-            for (reply in replies) {
-                val parsed = parseFormResult(reply.body)
-                val result =
-                        parsed.copy(
-                                ok = reply.code == 200 && parsed.ok,
-                                token = reply.token ?: parsed.token
-                        )
-                val message = (listOf(result.message) + result.errors.values).joinToString("\n")
-                latestAction(result.copy(message = message))
+                for (reply in replies) {
+                    val parsed = parseFormResult(reply.body)
+                    val result =
+                            parsed.copy(
+                                    ok = reply.code == 200 && parsed.ok,
+                                    token = reply.token ?: parsed.token
+                            )
+                    val message = (listOf(result.message) + result.errors.values).joinToString("\n")
+                    latestAction(result.copy(message = message))
+                }
+                refreshPending()
+                if (!retry) break
+                delay((5L shl attempt.coerceAtMost(5)).coerceAtMost(30L) * 1000)
+                attempt++
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -403,6 +418,9 @@ internal fun Application(http: Http, wake: Int) {
                                             ::applyResult,
                                             footer,
                                             drafts,
+                                            { endpoint, key ->
+                                                queuedValues[endpoint]?.get(key).orEmpty()
+                                            },
                                             pinForms,
                                             viewportHeight
                                     )

@@ -50,13 +50,20 @@ internal class FormDraft {
     val lists = mutableStateMapOf<String, List<String>>()
     val checks = mutableStateMapOf<String, Set<JsonElement>>()
     val files = mutableStateMapOf<String, Attachment>()
+
+    fun reset() {
+        values.clear()
+        lists.clear()
+        checks.clear()
+        files.clear()
+    }
 }
 
 internal class FormDrafts {
     private val drafts = mutableStateMapOf<String, FormDraft>()
     fun get(endpoint: String) = drafts.getOrPut(endpoint) { FormDraft() }
     fun clear(endpoint: String) {
-        drafts.remove(endpoint)
+        drafts.remove(endpoint)?.reset()
     }
 }
 
@@ -69,6 +76,7 @@ internal class RenderContext(
         val finish: (FormResult) -> Unit,
         val footer: ScreenFooter,
         val drafts: FormDrafts,
+        val queued: (String, String) -> Set<String>,
         val pinForms: Boolean,
         val viewportHeight: Dp
 )

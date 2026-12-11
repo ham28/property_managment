@@ -48,7 +48,16 @@ internal fun RenderForm(node: JsonObject, context: RenderContext, captures: Scre
 
     fun value(field: JsonObject) = values[field.string("key")] ?: field.string("value").orEmpty()
     fun entries(field: JsonObject) = lists[field.string("key")] ?: field.labels("value")
-    fun checked(field: JsonObject) = checks[field.string("key")] ?: field.array("value").toSet()
+    fun waiting(field: JsonObject) = context.queued(endpoint, field.string("key").orEmpty())
+    fun checked(field: JsonObject): Set<JsonElement> {
+        checks[field.string("key")]?.let {
+            return it
+        }
+        val pending = waiting(field)
+        return field.array("value")
+                .filterNot { (it as? JsonPrimitive)?.contentOrNull?.let(pending::contains) == true }
+                .toSet()
+    }
 
     fun send() {
         if (busy) return
@@ -180,7 +189,7 @@ internal fun RenderForm(node: JsonObject, context: RenderContext, captures: Scre
                     errors = errors - name
                 }
             } else if (field.type() == "checklist") {
-                ChecklistInput(field, checked(field), errors[name]) { selection ->
+                ChecklistInput(field, checked(field), waiting(field), errors[name]) { selection ->
                     checks[name] = selection
                     errors = errors - name
                 }
@@ -236,6 +245,7 @@ internal fun RenderForm(node: JsonObject, context: RenderContext, captures: Scre
 private fun ChecklistInput(
         field: JsonObject,
         checked: Set<JsonElement>,
+        waiting: Set<String>,
         error: String?,
         change: (Set<JsonElement>) -> Unit
 ) {
@@ -244,9 +254,11 @@ private fun ChecklistInput(
         Text(field.string("label").orEmpty(), style = MaterialTheme.typography.labelLarge)
         options.forEach { option ->
             val selected = option.value in checked
+            val queued = option.value.contentOrNull?.let(waiting::contains) == true
             Row(
                     Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(
                                     value = selected,
+                                    enabled = !queued,
                                     role = Role.Checkbox
                             ) {
                         change(if (it) checked + option.value else checked - option.value)
@@ -254,8 +266,8 @@ private fun ChecklistInput(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically
             ) {
-                Checkbox(checked = selected, onCheckedChange = null)
-                Text(option.label)
+                Checkbox(checked = selected, onCheckedChange = null, enabled = !queued)
+                Text(option.label + if (queued) " · En attente d'envoi" else "")
             }
         }
         field.string("total_label")?.let {

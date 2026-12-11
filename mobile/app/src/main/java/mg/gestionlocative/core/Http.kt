@@ -1,6 +1,7 @@
 package mg.gestionlocative.core
 
 import android.content.Context
+import android.util.Log
 import coil.ImageLoader
 import coil.annotation.ExperimentalCoilApi
 import coil.request.CachePolicy
@@ -34,7 +35,8 @@ internal class Http(private val context: Context) {
                     context.filesDir,
                     { preferences.getString("token", null) },
                     { preferences.edit().putString("token", it).apply() },
-                    ::scope
+                    ::scope,
+                    { Log.d("Queue", it) }
             )
     var token: String?
         get() = storage.token
