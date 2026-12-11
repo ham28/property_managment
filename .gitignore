@@ -2,3 +2,4 @@ output/
 .neon
 node_modules/
 .env.local
+*.apk
