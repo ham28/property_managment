@@ -313,7 +313,8 @@ class ContractAndDossierTests(TestCase):
         self.assertEqual(self.owner_api.post(second_root, {"departure_date": departure.isoformat()}, format="json").status_code, 200)
         self.assertEqual(self.owner_api.post(f"{second_root}/accepter", {}, format="json").status_code, 403)
         tenant_screen = self.tenant_api.get("/api/ui/mon-contrat").json()
-        self.assertEqual(tenant_screen["elements"][0]["title"], "Congé reçu")
+        titles = [node.get("title") for node in tenant_screen["elements"]]
+        self.assertLess(titles.index("Congé refusé"), titles.index("Congé reçu"))
         self.assertEqual(tenant_screen["navigation"]["items"][1]["badge"]["label"], "")
         controls = [node for node in tenant_screen["elements"] if node.get("type") == "button"]
         self.assertEqual([node["label"] for node in controls[-2:]], ["Accepter le congé", "Refuser"])
@@ -364,6 +365,28 @@ class ContractAndDossierTests(TestCase):
                         if node.get("title") == "Détails du congé")
         self.assertEqual(accepted["badge"], {"label": "Accepté", "tone": "success"})
         self.assertEqual(accepted["lines"][-1], f"Décision : Le propriétaire le {date_fr(self.today)}")
+
+    def test_tenant_sees_a_card_per_lease_across_properties(self):
+        self.profile.status = TenantProfile.Status.VALIDATED
+        self.profile.save(update_fields=["status"])
+        other = Property.objects.create(organization=self.home.organization, name="Studio voisin",
+                                        kind=Property.Kind.HOUSE, address="Analakely", rent_amount=400, due_day=5)
+        active = self.make_lease(open_=True)
+        self.activate(active)
+        response = self.owner_api.post(f"/api/properties/{other.pk}/leases", {
+            "tenant": self.member.pk, "start_date": self.today.replace(day=1).isoformat(),
+            "rent_amount": 400, "deposit_amount": 200, "due_day": 5, "duration": "open",
+            "notice_months": 1, "end_conditions": "Reprise du logement",
+        }, format="json")
+        self.assertEqual(response.status_code, 200, response.content)
+        pending = Lease.objects.latest("pk")
+        self.assertEqual(self.owner_api.post(f"/api/leases/{pending.pk}/send", {}).status_code, 200)
+        elements = self.tenant_api.get("/api/ui/mon-contrat").json()["elements"]
+        cards = [node["title"] for node in elements if node.get("type") == "card"]
+        self.assertEqual(cards, [self.home.name, other.name])
+        previews = [node["action"]["target"] for node in elements
+                    if node.get("type") == "button" and node.get("label") == "Voir le contrat"]
+        self.assertEqual(previews, [f"/api/ui/baux/{active.pk}/apercu", f"/api/ui/baux/{pending.pk}/apercu"])
 
     def test_property_availability_badges(self):
         empty = Property.objects.create(organization=self.home.organization, name="Studio libre",

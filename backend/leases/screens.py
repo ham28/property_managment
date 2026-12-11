@@ -10,7 +10,7 @@ from ui.workflow import command_button, link, page, submission
 
 from .access import draft_lease, eligible_tenants, party_lease, party_leases, party_role
 from .contract import TITLE, contract_blocks, contract_subtitle
-from .lifecycle import SIGNED, add_months, can_renew, current_contract, lease_alert, lease_period, refresh_lease_statuses, status_badge, termination_card
+from .lifecycle import SIGNED, add_months, can_renew, lease_alert, lease_period, refresh_lease_statuses, status_badge, termination_card
 from .models import Lease, LeaseSignature
 from .snapshot import clause_lines, contract_data
 from .views import check_signature, current_document
@@ -133,6 +133,18 @@ def lease_actions(lease, user):
     return actions
 
 
+def lease_group(lease, today, account):
+    elements = [summary(lease), *lease_actions(lease, account)]
+    if banner := lease_alert(lease, today, account):
+        elements.insert(0, banner)
+    if details := termination_card(lease):
+        elements.insert(1, details)
+    elements.extend(notice_response_controls(lease, account))
+    if lease.status == Lease.Status.ACTIVE:
+        elements.append(link("Donner congé", f"baux/{lease.pk}/conge", "danger_outline"))
+    return elements
+
+
 @screen("mon-contrat")
 def tenant_contract(request):
     if not is_tenant(request.user):
@@ -140,18 +152,11 @@ def tenant_contract(request):
     today = current_day()
     leases = party_leases(request.user)
     refresh_lease_statuses(leases, today)
-    lease = current_contract(leases)
-    elements = [summary(lease), *lease_actions(lease, request.user)] if lease else [
-        list_([], "Aucun contrat pour le moment."),
-    ]
-    if lease:
-        if banner := lease_alert(lease, today, request.user):
-            elements.insert(0, banner)
-        if details := termination_card(lease):
-            elements.insert(1, details)
-        elements.extend(notice_response_controls(lease, request.user))
-        if lease.status == Lease.Status.ACTIVE:
-            elements.append(link("Donner congé", f"baux/{lease.pk}/conge", "danger_outline"))
+    ordered = list(leases.order_by("-created_at", "-pk"))
+    ordered.sort(key=lambda lease: lease.status != Lease.Status.ACTIVE)
+    elements = [element for lease in ordered for element in lease_group(lease, today, request.user)]
+    if not ordered:
+        elements.append(list_([], "Aucun contrat pour le moment."))
     return page("mon_contrat", "Mon contrat", elements, tenant=True, active="mon-contrat")
 
 

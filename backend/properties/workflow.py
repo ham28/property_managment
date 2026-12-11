@@ -138,7 +138,7 @@ def property_tenant_screen(request, property_id, membership_id):
     today = current_day()
     leases = item.lease_set.filter(tenant=tenant)
     refresh_lease_statuses(leases, today)
-    lease = current_contract(leases.exclude(status=Lease.Status.DRAFT, renewed_from__isnull=False), pending_first=True)
+    lease = current_contract(leases.exclude(status=Lease.Status.DRAFT), pending_first=True)
     root = f"biens/{item.pk}/locataires/{tenant.pk}"
     phone = tenant.account.phone
     profile = getattr(tenant, "profile", None)
