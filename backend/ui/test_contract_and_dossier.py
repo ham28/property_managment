@@ -12,12 +12,14 @@ from accounts.models import Account
 from leases.articles import build_articles
 from leases.lifecycle import add_months
 from leases.models import Lease
+from leases.snapshot import capture_contract
 from leases.tests import png
-from organizations.models import Organization, OrganizationMembership, TenantProfile
+from organizations.models import Guarantor, Organization, OrganizationMembership, TenantProfile
 from payments.models import Payment
 from payments.services import ensure_rent_dues
 from properties.models import Property, PropertyItem
 from ui.format import date_fr
+from ui.models import RequestKey
 from ui.test_workflow import client_for
 
 
@@ -177,13 +179,87 @@ class ContractAndDossierTests(TestCase):
         self.assertEqual(self.owner_api.post(self.contract_url, bail, format="json").status_code, 200)
         self.assertEqual(Lease.objects.filter(property=self.home).count(), 1)
 
+    def test_update_replays_are_idempotent(self):
+        item = PropertyItem.objects.create(property=self.home, label="Fenêtre salon")
+        guarantor = Guarantor.objects.create(profile=self.profile, full_name="Jean Rabe", phone="034 00 000 00",
+                                             address="Antananarivo", cin_number="012345678901", relation="friend")
+
+        bien = {"name": "Maison rénovée", "kind": Property.Kind.HOUSE, "address": "Antananarivo",
+                "rent_amount": "600", "due_day": 20,
+                "request_id": "22222222-0000-4000-8000-000000000001"}
+        path = f"/api/biens/{self.home.pk}"
+        first = self.owner_api.put(path, bien, format="json")
+        replay = self.owner_api.put(path, bien, format="json")
+        self.assertEqual((first.status_code, replay.status_code), (200, 200))
+        self.assertEqual(replay.json(), first.json())
+        self.home.refresh_from_db()
+        self.assertEqual((self.home.name, self.home.rent_amount, self.home.due_day), ("Maison rénovée", 600, 20))
+
+        element = {"label": "Fenêtre modifiée", "description": "Double vitrage",
+                   "request_id": "22222222-0000-4000-8000-000000000002"}
+        path = f"/api/biens/{self.home.pk}/elements/{item.pk}"
+        first = self.owner_api.put(path, element, format="json")
+        replay = self.owner_api.put(path, element, format="json")
+        self.assertEqual((first.status_code, replay.status_code), (200, 200))
+        self.assertEqual(replay.json(), first.json())
+        item.refresh_from_db()
+        self.assertEqual(item.label, "Fenêtre modifiée")
+
+        garant = {"full_name": "Jean Rabe", "phone": "034 00 000 00", "address": "Analakely",
+                  "cin_number": "012345678901", "relation": "other", "relation_other": "Voisin",
+                  "request_id": "22222222-0000-4000-8000-000000000003"}
+        path = f"/api/mon-dossier/garants/{guarantor.pk}"
+        first = self.tenant_api.put(path, garant, format="json")
+        replay = self.tenant_api.put(path, garant, format="json")
+        self.assertEqual((first.status_code, replay.status_code), (200, 200))
+        self.assertEqual(replay.json(), first.json())
+        guarantor.refresh_from_db()
+        self.assertEqual((guarantor.address, guarantor.relation_other), ("Analakely", "Voisin"))
+        self.assertEqual(self.profile.guarantors.count(), 1)
+
+        self.assertEqual(RequestKey.objects.filter(account=self.owner).count(), 2)
+        self.assertEqual(RequestKey.objects.filter(account=self.tenant).count(), 1)
+
     def test_offline_flags_on_key_screens(self):
-        bien = self.owner_api.get("/api/ui/biens/nouveau").json()
-        self.assertTrue(next(node for node in bien["elements"] if node["type"] == "form")["submit"]["offline_queue"])
-        contrat = self.owner_api.get(f"/api/ui/biens/{self.home.pk}/contrat/nouveau").json()
-        self.assertTrue(next(node for node in contrat["elements"] if node["type"] == "form")["submit"]["offline_queue"])
-        locataire = self.owner_api.get(f"/api/ui/biens/{self.home.pk}/locataires/nouveau").json()
-        self.assertFalse(next(node for node in locataire["elements"] if node["type"] == "form")["submit"]["offline_queue"])
+        item = PropertyItem.objects.create(property=self.home, label="Fenêtre salon")
+        guarantor = Guarantor.objects.create(profile=self.profile, full_name="Jean Rabe", phone="034 00 000 00",
+                                             address="Antananarivo", cin_number="012345678901", relation="friend")
+
+        def assert_offline_queue(offline, client, path):
+            with self.subTest(path=path):
+                elements = client.get(path).json()["elements"]
+                submit = next(node for node in elements if node["type"] == "form")["submit"]
+                self.assertEqual(submit["offline_queue"], offline)
+
+        expected_offline = [
+            (self.owner_api, "/api/ui/biens/nouveau"),
+            (self.owner_api, f"/api/ui/biens/{self.home.pk}/modifier"),
+            (self.owner_api, f"/api/ui/biens/{self.home.pk}/elements/nouveau"),
+            (self.owner_api, f"/api/ui/biens/{self.home.pk}/elements/{item.pk}/modifier"),
+            (self.owner_api, f"/api/ui/biens/{self.home.pk}/contrat/nouveau"),
+            (self.tenant_api, "/api/ui/mon-dossier"),
+            (self.tenant_api, "/api/ui/mon-dossier/garants/nouveau"),
+            (self.tenant_api, f"/api/ui/mon-dossier/garants/{guarantor.pk}/modifier"),
+        ]
+        expected_online = [
+            (self.owner_api, f"/api/ui/biens/{self.home.pk}/locataires/nouveau"),
+        ]
+        for client, path in expected_offline:
+            assert_offline_queue(True, client, path)
+        for client, path in expected_online:
+            assert_offline_queue(False, client, path)
+
+        lease = Lease.objects.create(property=self.home, tenant=self.member, landlord=self.owner,
+                                     start_date=self.today, end_date=add_months(self.today, 6),
+                                     rent_amount=500, deposit_amount=250, due_day=15, status=Lease.Status.ACTIVE)
+        pending = Lease.objects.create(property=self.home, tenant=self.member, landlord=self.owner,
+                                       start_date=self.today, end_date=add_months(self.today, 6),
+                                       rent_amount=500, deposit_amount=250, due_day=15,
+                                       status=Lease.Status.PENDING_SIGNATURE)
+        pending.contract_snapshot = capture_contract(pending)
+        pending.save(update_fields=["contract_snapshot"])
+        assert_offline_queue(True, self.owner_api, f"/api/ui/baux/{lease.pk}/conge")
+        assert_offline_queue(False, self.owner_api, f"/api/ui/baux/{pending.pk}/signature")
 
     def make_lease(self, *, open_=False, end=None):
         payload = {"tenant": self.member.pk, "start_date": self.today.replace(day=1).isoformat(),
