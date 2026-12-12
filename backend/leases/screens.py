@@ -134,15 +134,13 @@ def lease_actions(lease, user):
 
 
 def lease_group(lease, today, account, index):
-    elements = []
+    elements = [summary(lease)]
     if banner := lease_alert(lease, today, account):
         elements.append(banner)
     if details := termination_card(lease):
         elements.append(details)
-    badge_index = len(elements)
-    elements.append(summary(lease))
     elements.extend(lease_actions(lease, account))
-    path = f"/elements/{index}/children/{badge_index}/badge"
+    path = f"/elements/{index}/children/0/badge"
     elements.extend(notice_response_controls(lease, account, pinned=False, optimistic=pending_badge(path)))
     if lease.status == Lease.Status.ACTIVE:
         elements.append(link("Donner congé", f"baux/{lease.pk}/conge", "danger_outline"))

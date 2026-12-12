@@ -316,7 +316,7 @@ class ContractAndDossierTests(TestCase):
         self.assertEqual(self.tenant_api.get("/api/ui/mon-loyer").json()["elements"][0]["title"],
                          "Congé en attente de réponse")
         group = self.tenant_api.get("/api/ui/mon-contrat").json()["elements"][0]["children"]
-        self.assertEqual(group[0]["title"], "Congé en attente de réponse")
+        self.assertEqual(group[1]["title"], "Congé en attente de réponse")
         self.assertIn("Congé reçu", [node.get("title") for node in self.owner_api.get(self.fiche).json()["elements"]])
         with patch("leases.screens.current_day", return_value=departure):
             badges = [node["badge"]["label"] for node in
@@ -439,17 +439,52 @@ class ContractAndDossierTests(TestCase):
                  f"Acceptation automatique le : {date_fr(self.today + timedelta(days=7))}",
                  "Motif du départ : Déménagement"]
         tenant_group = self.tenant_api.get("/api/ui/mon-contrat").json()["elements"][0]["children"]
-        self.assertEqual(tenant_group[0]["title"], "Congé en attente de réponse")
-        self.assertEqual((tenant_group[1]["title"], tenant_group[1]["badge"], tenant_group[1]["lines"]),
+        self.assertEqual(tenant_group[1]["title"], "Congé en attente de réponse")
+        self.assertEqual((tenant_group[2]["title"], tenant_group[2]["badge"], tenant_group[2]["lines"]),
                          ("Détails du congé", {"label": "En attente de réponse", "tone": "warning"}, lines))
         owner_screen = self.owner_api.get(self.fiche).json()["elements"]
         self.assertEqual(owner_screen[0]["title"], "Congé reçu")
-        self.assertEqual(owner_screen[1], tenant_group[1])
+        self.assertEqual(owner_screen[1], tenant_group[2])
         self.assertEqual(self.owner_api.post(f"/api/baux/{lease.pk}/conge/accepter", {}, format="json").status_code, 200)
         accepted = next(node for node in self.owner_api.get(self.fiche).json()["elements"]
                         if node.get("title") == "Détails du congé")
         self.assertEqual(accepted["badge"], {"label": "Accepté", "tone": "success"})
         self.assertEqual(accepted["lines"][-1], f"Décision : Le propriétaire le {date_fr(self.today)}")
+
+    def test_lease_card_leads_each_contract_group(self):
+        self.profile.status = TenantProfile.Status.VALIDATED
+        self.profile.save(update_fields=["status"])
+        other = Property.objects.create(organization=self.home.organization, name="Studio voisin",
+                                        kind=Property.Kind.HOUSE, address="Analakely", rent_amount=400, due_day=5)
+        home_lease = self.make_lease(open_=True)
+        self.activate(home_lease)
+        response = self.owner_api.post(f"/api/properties/{other.pk}/leases", {
+            "tenant": self.member.pk, "start_date": self.today.replace(day=1).isoformat(),
+            "rent_amount": 400, "deposit_amount": 200, "due_day": 5, "duration": "open",
+            "notice_months": 1, "end_conditions": "Reprise du logement",
+        }, format="json")
+        self.assertEqual(response.status_code, 200, response.content)
+        other_lease = Lease.objects.latest("pk")
+        self.activate(other_lease)
+        self.assertEqual(self.owner_api.post(f"/api/baux/{other_lease.pk}/conge",
+                                             {"departure_date": add_months(self.today, 1).isoformat()},
+                                             format="json").status_code, 200)
+        other_lease.refresh_from_db()
+        self.assertEqual(other_lease.termination_state, Lease.TerminationState.PENDING)
+        groups = self.tenant_api.get("/api/ui/mon-contrat").json()["elements"]
+        self.assertEqual(len(groups), 2)
+        for group in groups:
+            head = group["children"][0]
+            self.assertEqual(head["type"], "card")
+            self.assertIn(head["title"], {self.home.name, other.name})
+        notice_group = next(group for group in groups
+                            if any(node.get("label") == "Accepter le congé" for node in group["children"]))
+        self.assertEqual(notice_group["children"][0]["title"], other.name)
+        index = groups.index(notice_group)
+        accept = next(node for node in notice_group["children"] if node.get("label") == "Accepter le congé")
+        self.assertEqual(accept["action"]["then"]["optimistic"],
+                         [{"path": f"/elements/{index}/children/0/badge",
+                           "value": {"label": "En attente d'envoi", "tone": "warning"}}])
 
     def test_tenant_sees_a_card_per_lease_across_properties(self):
         self.profile.status = TenantProfile.Status.VALIDATED
