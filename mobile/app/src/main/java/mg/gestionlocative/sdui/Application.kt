@@ -81,6 +81,7 @@ internal fun Application(http: Http, wake: Int, signal: Int, online: Boolean) {
             remember(session) { mutableStateOf(session != null && http.offlineReady(session)) }
     var readyNotice by remember(session) { mutableStateOf(false) }
     var cacheStamp by remember(path, session) { mutableStateOf<Long?>(null) }
+    var tabsCache by remember(session) { mutableStateOf(emptyList<JsonObject>()) }
 
     fun refreshPending() {
         val current = session
@@ -238,7 +239,10 @@ internal fun Application(http: Http, wake: Int, signal: Int, online: Boolean) {
                                         runCatching { http.queue(loadingSession).patches(path) }
                                                 .getOrDefault(emptyList())
                                     }
-                    screen = parseScreen(applyPatches(reply.body, patches))
+                    val loaded = parseScreen(applyPatches(reply.body, patches))
+                    screen = loaded
+                    val loadedTabs = loaded.tabs.filter { it.string("target") != null }
+                    if (loadedTabs.isNotEmpty()) tabsCache = loadedTabs
                     cacheStamp = reply.loadedAt.takeIf { reply.cached }
                 }
                 401 -> if (path != LOGIN) logout(revoke = false) else failure = "Connexion requise."
@@ -482,9 +486,9 @@ internal fun Application(http: Http, wake: Int, signal: Int, online: Boolean) {
     val elements = current?.elements.orEmpty()
     val keyboardOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val tabs =
-            current?.takeUnless { it.focused || keyboardOpen }?.tabs.orEmpty().filter {
-                it.string("target") != null
-            }
+            (current?.takeUnless { it.focused || keyboardOpen }?.tabs
+                            ?: if (failure != null && !loggingOut) tabsCache else emptyList())
+                    .filter { it.string("target") != null }
     val pinned = remember(elements) { elements.pinnedRows() }
     val pinForms = remember(elements) { elements.formCount() == 1 }
     Scaffold(
@@ -651,6 +655,8 @@ internal fun Application(http: Http, wake: Int, signal: Int, online: Boolean) {
                             if (failure != null && !loggingOut) {
                                 Text(failure.orEmpty(), color = MaterialTheme.colorScheme.error)
                                 ActionButton("Réessayer") { revision++ }
+                                if (navigator.size > 1)
+                                        ActionButton("Retour", "secondary") { back() }
                             } else if (current == null) {
                                 CircularProgressIndicator(
                                         Modifier.align(Alignment.CenterHorizontally)

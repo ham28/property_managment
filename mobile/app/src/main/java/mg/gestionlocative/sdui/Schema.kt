@@ -490,11 +490,24 @@ internal data class FormResult(
         val token: String?
 )
 
+internal fun formMessage(body: String): String {
+        val root = runCatching { Json.parseToJsonElement(body) as? JsonObject }.getOrNull()
+        val title = root?.string("message") ?: root?.string("detail")
+        val errors =
+                root?.obj("errors")
+                        .orEmpty()
+                        .values
+                        .mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                        .filter(String::isNotBlank)
+        return title?.takeIf(String::isNotBlank)
+                ?: errors.joinToString(" ").ifBlank { "La demande n’a pas abouti." }
+}
+
 internal fun parseFormResult(body: String): FormResult {
         val root = runCatching { Json.parseToJsonElement(body) as? JsonObject }.getOrNull()
         return FormResult(
                 root?.flag("ok") == true,
-                root?.string("message") ?: root?.string("detail") ?: "La demande n’a pas abouti.",
+                formMessage(body),
                 root?.obj("errors")
                         .orEmpty()
                         .mapNotNull { (key, value) ->

@@ -38,6 +38,25 @@ private fun formErrors() {
         check(success.ok && success.errors.isEmpty() && success.next == Action.Refresh)
 }
 
+private fun serverMessages() {
+        check(
+                formMessage("""{"ok":false,"message":"Vérifiez le formulaire."}""") ==
+                        "Vérifiez le formulaire."
+        )
+        check(formMessage("""{"ok":false,"detail":"Accès refusé."}""") == "Accès refusé.")
+        check(
+                formMessage("""{"ok":false,"errors":{"phone":"Téléphone invalide."}}""") ==
+                        "Téléphone invalide."
+        )
+        check(
+                formMessage("""{"ok":false,"errors":{"a":"Premier.","b":"Second."}}""") ==
+                        "Premier. Second."
+        )
+        check(formMessage("""{"ok":false}""") == "La demande n’a pas abouti.")
+        check(formMessage("Bad Gateway") == "La demande n’a pas abouti.")
+        check(formMessage("") == "La demande n’a pas abouti.")
+}
+
 private fun versionEleven() {
         val screen =
                 parseScreen(
@@ -1171,6 +1190,7 @@ fun main() {
                         "Onglet actif" to ::activeTabs,
                         "Déconnexion" to ::logout,
                         "Erreurs de formulaire" to ::formErrors,
+                        "Message serveur" to ::serverMessages,
                         "Cache ETag" to ::etag,
                         "File hors ligne" to ::queue,
                         "Échec hors ligne" to ::offlineFailure,
