@@ -16,6 +16,7 @@ from organizations.models import Organization, OrganizationMembership, TenantPro
 from payments.models import Payment, PaymentEvent, RentDue
 from properties.models import Property, PropertyItem
 from ui.format import date_fr, mois_annee
+from ui.models import RequestKey
 
 
 def photo():
@@ -293,6 +294,38 @@ class WorkflowTests(TestCase):
         self.assertEqual(Payment.objects.count(), 1)
         self.assertEqual(PaymentEvent.objects.count(), 1)
 
+    def test_request_id_replay_returns_same_response_once(self):
+        payload = {"name": "Villa idempotente", "kind": Property.Kind.HOUSE, "address": "Antananarivo",
+                   "rent_amount": "500", "due_day": 10, "request_id": "6b0e0000-0000-4000-8000-000000000001"}
+        path = f"organisations/{self.organization.pk}/biens"
+        first = self.post(self.owner_api, path, payload)
+        second = self.post(self.owner_api, path, payload)
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(second.json(), first.json())
+        self.assertEqual(Property.objects.filter(name="Villa idempotente").count(), 1)
+        self.assertEqual(RequestKey.objects.filter(account=self.owner).count(), 1)
+
+    def test_request_id_is_forgotten_after_an_error(self):
+        key = "6b0e0000-0000-4000-8000-000000000002"
+        path = f"organisations/{self.organization.pk}/biens"
+        self.assertEqual(self.post(self.owner_api, path, {"request_id": key}).status_code, 400)
+        self.assertFalse(RequestKey.objects.filter(key=key).exists())
+        payload = {"name": "Après erreur", "kind": Property.Kind.HOUSE, "address": "Antananarivo",
+                   "rent_amount": "500", "due_day": 10, "request_id": key}
+        self.assertEqual(self.post(self.owner_api, path, payload).status_code, 200)
+        self.assertEqual(Property.objects.filter(name="Après erreur").count(), 1)
+
+    def test_old_request_key_without_body_is_acknowledged_without_effect(self):
+        key = "6b0e0000-0000-4000-8000-000000000003"
+        RequestKey.objects.create(account=self.owner, key=key)
+        payload = {"name": "Ne doit pas exister", "kind": Property.Kind.HOUSE, "address": "Antananarivo",
+                   "rent_amount": "500", "due_day": 10, "request_id": key}
+        response = self.post(self.owner_api, f"organisations/{self.organization.pk}/biens", payload)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["message"], "Demande déjà traitée.")
+        self.assertFalse(Property.objects.filter(name="Ne doit pas exister").exists())
+
     def test_multipart_payment_and_rejection(self):
         response = self.tenant_api.post("/api/loyers/declarer",
             {"months": f"[{self.due.pk}]", "method": "Virement", "proof": photo()}, format="multipart")
@@ -404,7 +437,8 @@ class WorkflowTests(TestCase):
         self.assertEqual((confirm["label"], confirm["variant"]), ("Confirmer", "primary"))
         self.assertEqual(confirm["action"], {"type": "confirm",
             "message": f"Confirmer le paiement de {self.tenant.full_name} pour {first} → {last} (1 000 Ar) ?",
-            "then": {"type": "submit", "method": "POST", "endpoint": f"/api/paiements/{payment.pk}/confirmer"}})
+            "then": {"type": "submit", "method": "POST", "endpoint": f"/api/paiements/{payment.pk}/confirmer",
+                     "offline_queue": True}})
         self.assertEqual((reject["label"], reject["variant"], reject["action"]["target"]),
                          ("Refuser", "danger_outline", f"/api/ui/paiements/{payment.pk}/refuser"))
         self.assertTrue(all(not button.get("pinned") for button in batch["buttons"]))

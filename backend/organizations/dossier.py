@@ -12,7 +12,7 @@ from ui.elements import alert, button, card, chips, field, row, text
 from ui.format import date_fr
 from ui.inputs import CIN_NUMBER, NAME, PHONE, PatternField, normalize_phone
 from ui.registry import screen
-from ui.workflow import command_button, endpoint, form_errors, image_file, invalid, link, navigate, page, photo, remember, replayed, submission, success
+from ui.workflow import command_button, endpoint, form_errors, image_file, invalid, link, navigate, page, pending_badge, photo, submission, success
 
 from .access import active_tenants, is_tenant, owned_property
 from .models import Guarantor, OrganizationMembership, TenantProfile
@@ -270,12 +270,7 @@ def save_guarantor(request, guarantor_id=None, *, delete=False):
 
 @endpoint("POST")
 def create_guarantor(request):
-    if replayed(request):
-        return success("Garant enregistré.", next_action={"type": "back", "count": 1})
-    response = save_guarantor(request)
-    if response.status_code == 200:
-        remember(request)
-    return response
+    return save_guarantor(request)
 
 
 @endpoint(("PUT", "DELETE"))
@@ -312,7 +307,8 @@ def owner_dossier_screen(request, property_id, membership_id):
         subtitle = f"Envoyé le {short_date(profile.submitted_at)} · à valider"
         root = f"biens/{property_id}/locataires/{membership_id}/dossier"
         elements += [command_button("Valider le dossier", f"dossiers/{membership_id}/valider", offline=True,
-                                    message=f"Valider le dossier de {name} ?", pinned=True),
+                                    message=f"Valider le dossier de {name} ?", pinned=True,
+                                    optimistic=pending_badge("/elements/0/badge")),
                      link("Refuser", f"{root}/refuser", "danger_outline", pinned=True)]
     elif profile.decided_at:
         subtitle = f"{subtitle} le {short_date(profile.decided_at)}"

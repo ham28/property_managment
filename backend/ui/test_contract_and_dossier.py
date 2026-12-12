@@ -237,12 +237,16 @@ class ContractAndDossierTests(TestCase):
         self.assertEqual(lease.terminated_by, self.tenant)
         ensure_rent_dues(lease, self.today)
         self.assertEqual(list(lease.rentdue_set.filter(due_date__gt=departure)), [preserved])
-        for path in ("/api/ui/mon-contrat", "/api/ui/mon-loyer"):
-            self.assertEqual(self.tenant_api.get(path).json()["elements"][0]["title"], "Congé en attente de réponse")
+        self.assertEqual(self.tenant_api.get("/api/ui/mon-loyer").json()["elements"][0]["title"],
+                         "Congé en attente de réponse")
+        group = self.tenant_api.get("/api/ui/mon-contrat").json()["elements"][0]["children"]
+        self.assertEqual(group[0]["title"], "Congé en attente de réponse")
         self.assertIn("Congé reçu", [node.get("title") for node in self.owner_api.get(self.fiche).json()["elements"]])
         with patch("leases.screens.current_day", return_value=departure):
-            contract = self.tenant_api.get("/api/ui/mon-contrat").json()["elements"][0]
-            self.assertEqual(contract["badge"]["label"], "Terminé")
+            badges = [node["badge"]["label"] for node in
+                      self.tenant_api.get("/api/ui/mon-contrat").json()["elements"][0]["children"]
+                      if node.get("type") == "card" and "badge" in node]
+            self.assertIn("Terminé", badges)
         lease.refresh_from_db()
         self.assertEqual(lease.status, Lease.Status.ENDED)
 
@@ -304,7 +308,8 @@ class ContractAndDossierTests(TestCase):
                          (Lease.Status.ACTIVE, Lease.TerminationState.REFUSED, None))
         self.assertGreaterEqual(lease.rentdue_set.count(), original_dues)
         refused_screen = self.tenant_api.get("/api/ui/mon-contrat").json()
-        refusal_alert = next(node for node in refused_screen["elements"] if node.get("title") == "Congé refusé")
+        refusal_alert = next(node for group in refused_screen["elements"] for node in group["children"]
+                             if node.get("title") == "Congé refusé")
         self.assertEqual(refusal_alert["action"]["label"], "Donner un nouveau congé")
 
         second = self.make_lease(open_=True)
@@ -313,11 +318,15 @@ class ContractAndDossierTests(TestCase):
         self.assertEqual(self.owner_api.post(second_root, {"departure_date": departure.isoformat()}, format="json").status_code, 200)
         self.assertEqual(self.owner_api.post(f"{second_root}/accepter", {}, format="json").status_code, 403)
         tenant_screen = self.tenant_api.get("/api/ui/mon-contrat").json()
-        titles = [node.get("title") for node in tenant_screen["elements"]]
+        groups = tenant_screen["elements"]
+        titles = [node.get("title") for group in groups for node in group["children"]]
         self.assertLess(titles.index("Congé refusé"), titles.index("Congé reçu"))
         self.assertEqual(tenant_screen["navigation"]["items"][1]["badge"]["label"], "")
-        controls = [node for node in tenant_screen["elements"] if node.get("type") == "button"]
-        self.assertEqual([node["label"] for node in controls[-2:]], ["Accepter le congé", "Refuser"])
+        notice_group = next(group for group in groups
+                            if any(node.get("label") == "Accepter le congé" for node in group["children"]))
+        self.assertTrue(any(node.get("title") == "Congé reçu" for node in notice_group["children"]))
+        self.assertEqual([node["label"] for node in notice_group["children"] if node.get("type") == "button"][-2:],
+                         ["Accepter le congé", "Refuser"])
         self.assertEqual(self.tenant_api.post(f"{second_root}/accepter", {}, format="json").status_code, 200)
         second.refresh_from_db()
         self.assertEqual(second.termination_state, Lease.TerminationState.ACCEPTED)
@@ -353,13 +362,13 @@ class ContractAndDossierTests(TestCase):
                  f"Date de départ : {date_fr(departure)}",
                  f"Acceptation automatique le : {date_fr(self.today + timedelta(days=7))}",
                  "Motif du départ : Déménagement"]
-        tenant_screen = self.tenant_api.get("/api/ui/mon-contrat").json()["elements"]
-        self.assertEqual(tenant_screen[0]["title"], "Congé en attente de réponse")
-        self.assertEqual((tenant_screen[1]["title"], tenant_screen[1]["badge"], tenant_screen[1]["lines"]),
+        tenant_group = self.tenant_api.get("/api/ui/mon-contrat").json()["elements"][0]["children"]
+        self.assertEqual(tenant_group[0]["title"], "Congé en attente de réponse")
+        self.assertEqual((tenant_group[1]["title"], tenant_group[1]["badge"], tenant_group[1]["lines"]),
                          ("Détails du congé", {"label": "En attente de réponse", "tone": "warning"}, lines))
         owner_screen = self.owner_api.get(self.fiche).json()["elements"]
         self.assertEqual(owner_screen[0]["title"], "Congé reçu")
-        self.assertEqual(owner_screen[1], tenant_screen[1])
+        self.assertEqual(owner_screen[1], tenant_group[1])
         self.assertEqual(self.owner_api.post(f"/api/baux/{lease.pk}/conge/accepter", {}, format="json").status_code, 200)
         accepted = next(node for node in self.owner_api.get(self.fiche).json()["elements"]
                         if node.get("title") == "Détails du congé")
@@ -381,10 +390,11 @@ class ContractAndDossierTests(TestCase):
         self.assertEqual(response.status_code, 200, response.content)
         pending = Lease.objects.latest("pk")
         self.assertEqual(self.owner_api.post(f"/api/leases/{pending.pk}/send", {}).status_code, 200)
-        elements = self.tenant_api.get("/api/ui/mon-contrat").json()["elements"]
-        cards = [node["title"] for node in elements if node.get("type") == "card"]
+        groups = self.tenant_api.get("/api/ui/mon-contrat").json()["elements"]
+        self.assertEqual(len(groups), 2)
+        cards = [node["title"] for group in groups for node in group["children"] if node.get("type") == "card"]
         self.assertEqual(cards, [self.home.name, other.name])
-        previews = [node["action"]["target"] for node in elements
+        previews = [node["action"]["target"] for group in groups for node in group["children"]
                     if node.get("type") == "button" and node.get("label") == "Voir le contrat"]
         self.assertEqual(previews, [f"/api/ui/baux/{active.pk}/apercu", f"/api/ui/baux/{pending.pk}/apercu"])
 

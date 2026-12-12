@@ -1,3 +1,4 @@
+import json
 from collections.abc import Mapping
 from functools import wraps
 from uuid import UUID
@@ -77,16 +78,8 @@ def replay_key(request):
         return None
 
 
-def replayed(request):
-    key = replay_key(request)
-    return (key is not None and request.user.is_authenticated
-            and RequestKey.objects.filter(account=request.user, key=key).exists())
-
-
-def remember(request):
-    key = replay_key(request)
-    if key is not None and request.user.is_authenticated:
-        RequestKey.objects.get_or_create(account=request.user, key=key)
+def pending_badge(path):
+    return [{"path": path, "value": {"label": "En attente d'envoi", "tone": "warning"}}]
 
 
 def form_errors(bound_form):
@@ -122,9 +115,22 @@ def endpoint(method, *, public=False):
         @wraps(handler)
         def view(request, *args, **kwargs):
             try:
-                if request.method in {"POST", "PUT"} and not isinstance(request.data, Mapping):
-                    return invalid({"__all__": "Le corps de la demande doit être un objet."})
-                return handler(request, *args, **kwargs)
+                key = None
+                if request.method in {"POST", "PUT"}:
+                    if not isinstance(request.data, Mapping):
+                        return invalid({"__all__": "Le corps de la demande doit être un objet."})
+                    key = None if public else replay_key(request)
+                    if key is not None and request.user.is_authenticated:
+                        seen = RequestKey.objects.filter(account=request.user, key=key).first()
+                        if seen is not None:
+                            if seen.body is None:
+                                return success("Demande déjà traitée.")
+                            return JsonResponse(seen.body, status=seen.status)
+                response = handler(request, *args, **kwargs)
+                if key is not None and response.status_code == 200 and isinstance(response, JsonResponse):
+                    RequestKey.objects.get_or_create(account=request.user, key=key,
+                                                     defaults={"status": 200, "body": json.loads(response.content)})
+                return response
             except ParseError:
                 return invalid({"__all__": "Le corps de la demande est invalide."})
         return view

@@ -18,7 +18,7 @@ from ui.elements import button, card, field, list_, row, text
 from ui.format import date_fr, montant
 from ui.inputs import RENT, ROOMS, SURFACE, MoneyField, days
 from ui.registry import screen
-from ui.workflow import DASHBOARD, command_button, endpoint, form_errors, image_file, invalid, link, navigate, page, photo, remember, replayed, submission, success
+from ui.workflow import DASHBOARD, command_button, endpoint, form_errors, image_file, invalid, link, navigate, page, photo, submission, success
 
 from .inventory import inventory_locked, lock_inventory, require_editable_inventory
 from .models import Property, PropertyItem
@@ -260,13 +260,8 @@ def save_property(request, item):
 
 @endpoint("POST")
 def create_property(request, organization_id):
-    if replayed(request):
-        return success("Bien enregistré.", "biens")
     organization = owned_organization(request.user, organization_id)
-    response = save_property(request, Property(organization=organization))
-    if response.status_code == 200:
-        remember(request)
-    return response
+    return save_property(request, Property(organization=organization))
 
 
 @endpoint("PUT")
@@ -276,12 +271,7 @@ def update_property(request, property_id):
 
 @endpoint("POST")
 def create_item(request, property_id):
-    if replayed(request):
-        return success("Élément ajouté.", f"biens/{property_id}")
-    response = save_item(request, property_id)
-    if response.status_code == 200:
-        remember(request)
-    return response
+    return save_item(request, property_id)
 
 
 @endpoint("PUT")

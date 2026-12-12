@@ -23,7 +23,7 @@ from ui.elements import link as inline_link
 from ui.format import date_fr, datetime_fr, mois_annee, mois_fr, montant
 from ui.inputs import REFERENCE, MoneyField, PatternField
 from ui.registry import screen
-from ui.workflow import DASHBOARD, command_button, endpoint, form_errors, image_file, invalid, link, navigate, page, photo, submission, success
+from ui.workflow import DASHBOARD, command_button, endpoint, form_errors, image_file, invalid, link, navigate, page, pending_badge, photo, submission, success
 
 from .models import Payment, PaymentEvent, RentDue
 from .pdf import payment_history_pdf
@@ -256,7 +256,7 @@ def payment_actions(payments):
     payment, period, total, lines = payment_summary(payments)
     root = f"paiements/{payment.pk}"
     return lines, [
-        command_button("Confirmer", f"{root}/confirmer", message=(
+        command_button("Confirmer", f"{root}/confirmer", offline=True, message=(
             f"Confirmer le paiement de {payment.declared_by.full_name} pour {period} ({total}) ?")),
         link("Refuser", f"{root}/refuser", "danger_outline"),
     ]
@@ -303,7 +303,8 @@ def review_screen(request, payment_id):
             field("reason", "Motif", "textarea", True, placeholder="Expliquez pourquoi…",
                   hint="Le locataire verra ce message."),
             chips("reason", ["Montant incorrect", "Paiement non reçu", "Preuve illisible"]),
-        ], path, label=label, tone="danger", cancel=True),
+        ], path, label=label, tone="danger", offline=True, cancel=True,
+            optimistic=pending_badge("/elements/0/badge")),
     ], active=DASHBOARD)
 
 
@@ -467,8 +468,9 @@ def payment_screen(request, payment_id):
         lines = [f"Décidé le {date_fr(localdate(row.decided_at))}"] if row.decided_at else []
         if row.status == Payment.Status.REJECTED and row.reject_reason:
             lines.append(f"Motif : {row.reject_reason}")
-        buttons = [command_button("Accepter", f"paiements/{row.pk}/accepter", offline=True, message=(
-                       f"Accepter le paiement de {mois_annee(row.rent_due.period)} ({montant(row.amount)}) ?")),
+        buttons = [command_button("Accepter", f"paiements/{row.pk}/accepter", offline=True,
+                                  optimistic=pending_badge(f"/elements/{len(elements)}/badge"),
+                                  message=f"Accepter le paiement de {mois_annee(row.rent_due.period)} ({montant(row.amount)}) ?"),
                    link("Refuser", f"paiements/{row.pk}/refuser?mois={row.pk}", "danger_outline")] \
             if owner and row.status == Payment.Status.DECLARED else None
         elements.append(card(f"{mois_annee(row.rent_due.period)} · {montant(row.amount)}",

@@ -2,11 +2,11 @@ from config.time import today as current_day
 from rest_framework.exceptions import PermissionDenied
 
 from organizations.access import is_tenant, owned_property
-from ui.elements import alert, card, field, list_, list_field, pdf_viewer, progress, row, text
+from ui.elements import alert, card, container, field, list_, list_field, pdf_viewer, progress, row, text
 from ui.format import date_fr, montant
 from ui.inputs import MONEY, RENT, days
 from ui.registry import screen
-from ui.workflow import command_button, link, page, submission
+from ui.workflow import command_button, link, page, pending_badge, submission
 
 from .access import draft_lease, eligible_tenants, party_lease, party_leases, party_role
 from .contract import TITLE, contract_blocks, contract_subtitle
@@ -88,15 +88,15 @@ def summary(lease):
                 lines=[f"{montant(data['rent_amount'])} par mois", period])
 
 
-def notice_response_controls(lease, account):
+def notice_response_controls(lease, account, *, pinned=True, optimistic=None):
     if (lease.status != Lease.Status.NOTICE or lease.termination_state != Lease.TerminationState.PENDING
             or lease.terminated_by_id == account.pk):
         return []
     name = lease.landlord.full_name if lease.terminated_by_id == lease.tenant.account_id else lease.tenant.account.full_name
     root = f"baux/{lease.pk}/conge"
     return [command_button("Accepter le congé", f"{root}/accepter", message=f"Accepter le congé de {name} ?",
-                           offline=True, pinned=True),
-            link("Refuser", f"{root}/refuser", "danger_outline", pinned=True)]
+                           offline=True, pinned=pinned, optimistic=optimistic),
+            link("Refuser", f"{root}/refuser", "danger_outline", pinned=pinned)]
 
 
 def ending_actions(lease, today):
@@ -133,13 +133,17 @@ def lease_actions(lease, user):
     return actions
 
 
-def lease_group(lease, today, account):
-    elements = [summary(lease), *lease_actions(lease, account)]
+def lease_group(lease, today, account, index):
+    elements = []
     if banner := lease_alert(lease, today, account):
-        elements.insert(0, banner)
+        elements.append(banner)
     if details := termination_card(lease):
-        elements.insert(1, details)
-    elements.extend(notice_response_controls(lease, account))
+        elements.append(details)
+    badge_index = len(elements)
+    elements.append(summary(lease))
+    elements.extend(lease_actions(lease, account))
+    path = f"/elements/{index}/children/{badge_index}/badge"
+    elements.extend(notice_response_controls(lease, account, pinned=False, optimistic=pending_badge(path)))
     if lease.status == Lease.Status.ACTIVE:
         elements.append(link("Donner congé", f"baux/{lease.pk}/conge", "danger_outline"))
     return elements
@@ -154,7 +158,8 @@ def tenant_contract(request):
     refresh_lease_statuses(leases, today)
     ordered = list(leases.order_by("-created_at", "-pk"))
     ordered.sort(key=lambda lease: lease.status != Lease.Status.ACTIVE)
-    elements = [element for lease in ordered for element in lease_group(lease, today, request.user)]
+    elements = [container(lease_group(lease, today, request.user, index))
+                for index, lease in enumerate(ordered)]
     if not ordered:
         elements.append(list_([], "Aucun contrat pour le moment."))
     return page("mon_contrat", "Mon contrat", elements, tenant=True, active="mon-contrat")
