@@ -25,6 +25,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import mg.gestionlocative.MainActivity
 import mg.gestionlocative.core.Http
 import mg.gestionlocative.core.QueueItem
@@ -205,7 +208,14 @@ internal fun Application(http: Http, wake: Int, signal: Int, online: Boolean) {
             val reply = withContext(Dispatchers.IO) { http.screen(path, loadingSession) }
             when (reply.code) {
                 200 -> {
-                    screen = parseScreen(reply.body)
+                    val patches =
+                            if (loadingSession == null) emptyList()
+                            else
+                                    withContext(Dispatchers.IO) {
+                                        runCatching { http.queue(loadingSession).patches(path) }
+                                                .getOrDefault(emptyList())
+                                    }
+                    screen = parseScreen(applyPatches(reply.body, patches))
                     cacheStamp = reply.loadedAt.takeIf { reply.cached }
                 }
                 401 -> if (path != LOGIN) logout(revoke = false) else failure = "Connexion requise."
@@ -319,6 +329,7 @@ internal fun Application(http: Http, wake: Int, signal: Int, online: Boolean) {
                 if (!offline) throw unavailable
                 http.queue(sendingSession).enqueue(submission)
                 enqueueTick++
+                revision++
                 FormResult(true, "Demande enregistrée hors ligne.", emptyMap(), null, null)
             }
         }
@@ -327,15 +338,20 @@ internal fun Application(http: Http, wake: Int, signal: Int, online: Boolean) {
     LaunchedEffect(command, path, session) {
         val request = command ?: return@LaunchedEffect
         try {
+            val payload =
+                    if (request.offline) buildJsonObject { put("request_id", requestId()) }
+                    else JsonObject(emptyMap())
             applyResult(
                     submit(
                             Submission(
                                     request.endpoint,
                                     "POST",
-                                    kotlinx.serialization.json.JsonObject(emptyMap()),
-                                    emptyMap()
+                                    payload,
+                                    emptyMap(),
+                                    request.optimistic,
+                                    path
                             ),
-                            offline = false
+                            offline = request.offline
                     )
             )
         } catch (cancelled: CancellationException) {
@@ -414,6 +430,7 @@ internal fun Application(http: Http, wake: Int, signal: Int, online: Boolean) {
                         }
                 handleReplies(replies)
                 refreshPending()
+                if (replies.isNotEmpty()) revision++
                 if (!retry) break
                 delay((5L shl attempt.coerceAtMost(5)).coerceAtMost(30L) * 1000)
                 attempt++
@@ -632,7 +649,8 @@ internal fun Application(http: Http, wake: Int, signal: Int, online: Boolean) {
                                                     queuedValues[endpoint]?.get(key).orEmpty()
                                                 },
                                                 pinForms,
-                                                viewportHeight
+                                                viewportHeight,
+                                                path
                                         )
                                 )
                             }

@@ -38,11 +38,15 @@ internal fun MutableMap<String, Attachment>.setAttachment(key: String, attachmen
     if (attachment == null) remove(key) else put(key, attachment)
 }
 
+internal data class Patch(val path: String, val value: JsonElement)
+
 internal data class Submission(
         val endpoint: String,
         val method: String,
         val values: JsonObject,
-        val files: Map<String, Attachment> = emptyMap()
+        val files: Map<String, Attachment> = emptyMap(),
+        val optimistic: List<Patch> = emptyList(),
+        val screen: String? = null
 )
 
 internal data class QueueItem(
@@ -58,9 +62,13 @@ internal fun queueLabel(endpoint: String): String =
             endpoint.contains("cin/recto") -> "Photo de CIN (recto)"
             endpoint.contains("cin/verso") -> "Photo de CIN (verso)"
             endpoint.contains("declarer") -> "Déclaration de loyer"
-            endpoint.contains("accepter-tout") -> "Acceptation des paiements"
-            endpoint.contains("accepter") -> "Acceptation de paiement"
+            endpoint.contains("conge/accepter") -> "Acceptation du congé"
             endpoint.contains("conge/refuser") -> "Refus du congé"
+            endpoint.contains("refuser-tout") -> "Refus groupé des paiements"
+            endpoint.contains("accepter-tout") -> "Acceptation des paiements"
+            endpoint.contains("confirmer") -> "Confirmation du paiement"
+            endpoint.contains("paiements/") && endpoint.contains("/refuser") -> "Refus du paiement"
+            endpoint.contains("/accepter") -> "Acceptation de paiement"
             endpoint.contains("archiver") -> "Archivage du bien"
             endpoint.contains("inventaire") -> "État des lieux"
             endpoint.contains("renouveler") -> "Renouvellement du contrat"
@@ -88,6 +96,11 @@ private fun replyMessage(body: String): String {
     return (listOfNotNull(title) + errors).filter(String::isNotBlank).joinToString(" ").ifBlank {
         "Refusé par le serveur."
     }
+}
+
+private fun accepted(body: String): Boolean {
+    val root = runCatching { Json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return true
+    return (root["ok"] as? JsonPrimitive)?.booleanOrNull != false
 }
 
 internal const val SCREEN_LIMIT = 400
@@ -234,6 +247,19 @@ internal class OfflineQueue(private val directory: File, private val log: (Strin
                                         put("method", submission.method)
                                         put("values", submission.values)
                                         put("files", files)
+                                        submission.screen?.let { put("screen", it) }
+                                        if (submission.optimistic.isNotEmpty())
+                                                put(
+                                                        "optimistic",
+                                                        JsonArray(
+                                                                submission.optimistic.map { patch ->
+                                                                    buildJsonObject {
+                                                                        put("path", patch.path)
+                                                                        put("value", patch.value)
+                                                                    }
+                                                                }
+                                                        )
+                                                )
                                     }
                                     .toString()
                     )
@@ -285,7 +311,7 @@ internal class OfflineQueue(private val directory: File, private val log: (Strin
                     }
             log("code ${reply.code}")
             when {
-                reply.code == 200 -> {
+                reply.code == 200 && accepted(reply.body) -> {
                     if (!manifest.delete()) {
                         retry = true
                         continue
@@ -392,6 +418,27 @@ internal class OfflineQueue(private val directory: File, private val log: (Strin
         }
         return result
     }
+
+    @Synchronized
+    fun patches(screen: String): List<Patch> =
+            directory.listFiles().orEmpty().sortedBy { it.name }.flatMap { folder ->
+                if (File(folder, STATUS).isFile) return@flatMap emptyList()
+                val manifest = File(folder, "demande.json")
+                if (!manifest.isFile) return@flatMap emptyList()
+                val json =
+                        runCatching { Json.parseToJsonElement(manifest.readText()).jsonObject }
+                                .getOrNull()
+                                ?: return@flatMap emptyList()
+                if ((json["screen"] as? JsonPrimitive)?.contentOrNull != screen)
+                        return@flatMap emptyList()
+                (json["optimistic"] as? JsonArray).orEmpty().mapNotNull { element ->
+                    val patch = element as? JsonObject ?: return@mapNotNull null
+                    val path =
+                            (patch["path"] as? JsonPrimitive)?.contentOrNull
+                                    ?: return@mapNotNull null
+                    Patch(path, patch["value"] ?: JsonNull)
+                }
+            }
 
     @Synchronized
     fun clear() {

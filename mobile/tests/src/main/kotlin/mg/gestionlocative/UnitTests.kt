@@ -882,9 +882,135 @@ private fun queueLabels() {
         check(queueLabel("/api/ui/locataires/3/cin/recto") == "Photo de CIN (recto)")
         check(queueLabel("/api/ui/locataires/3/cin/verso") == "Photo de CIN (verso)")
         check(queueLabel("/api/ui/baux/9/accepter-tout") == "Acceptation des paiements")
+        check(queueLabel("/api/ui/baux/9/conge/accepter") == "Acceptation du congé")
         check(queueLabel("/api/ui/baux/9/conge/refuser") == "Refus du congé")
+        check(queueLabel("/api/ui/paiements/3/confirmer") == "Confirmation du paiement")
+        check(queueLabel("/api/ui/paiements/9/refuser") == "Refus du paiement")
+        check(queueLabel("/api/ui/paiements/9/refuser-tout") == "Refus groupé des paiements")
+        check(queueLabel("/api/dossiers/1/refuser") == "Refus du dossier")
         check(queueLabel("/api/ui/locataires/5/garant") == "Garant")
         check(queueLabel("/api/inconnu/xyz") == "Modification")
+}
+
+private fun optimisticPatches() {
+        val body =
+                """{"schema_version":1,"elements":[
+        {"type":"card","badge":{"label":"À payer"}},{"type":"card"}]}"""
+        val patched =
+                applyPatches(
+                        body,
+                        listOf(
+                                Patch(
+                                        "/elements/0/badge",
+                                        buildJsonObject {
+                                                put("label", "En attente d’envoi")
+                                                put("tone", "warning")
+                                        }
+                                ),
+                                Patch(
+                                        "/elements/1/badge",
+                                        buildJsonObject { put("label", "En attente") }
+                                )
+                        )
+                )
+        val cards = parseScreen(patched).elements
+        check(cards[0].obj("badge")?.string("label") == "En attente d’envoi")
+        check(cards[0].obj("badge")?.string("tone") == "warning")
+        check(cards[1].obj("badge")?.string("label") == "En attente")
+        val removed = applyPatches(patched, listOf(Patch("/elements/0/badge", JsonNull)))
+        check(parseScreen(removed).elements[0].obj("badge") == null)
+        check(parseScreen(removed).elements[1].obj("badge")?.string("label") == "En attente")
+        check(applyPatches(body, emptyList()) == body)
+        check(
+                Json.parseToJsonElement(
+                        applyPatches(
+                                body,
+                                listOf(Patch("/elements/5/badge", JsonObject(emptyMap())))
+                        )
+                ) == Json.parseToJsonElement(body)
+        )
+        check(
+                Json.parseToJsonElement(
+                        applyPatches(body, listOf(Patch("/manquant/badge", JsonObject(emptyMap()))))
+                ) == Json.parseToJsonElement(body)
+        )
+}
+
+private fun optimisticQueue() {
+        val directory = createTempDirectory("sdui-opt").toFile()
+        try {
+                val queue = OfflineQueue(directory.resolve("file"))
+                val patch =
+                        Patch(
+                                "/elements/0/badge",
+                                buildJsonObject {
+                                        put("label", "En attente d’envoi")
+                                        put("tone", "warning")
+                                }
+                        )
+                queue.enqueue(
+                        Submission(
+                                "/api/paiements/3/confirmer",
+                                "POST",
+                                buildJsonObject { put("request_id", "a") },
+                                optimistic = listOf(patch),
+                                screen = "/api/ui/paiements/3"
+                        )
+                )
+                check(queue.patches("/api/ui/paiements/3") == listOf(patch))
+                check(queue.patches("/api/ui/autre").isEmpty())
+                check(!queue.replay({ Reply(200, """{"ok":false,"message":"Déjà confirmé."}""") }))
+                check(queue.patches("/api/ui/paiements/3").isEmpty())
+                check(queue.refusedCount() == 1)
+                check(queue.items().single().message == "Déjà confirmé.")
+                queue.enqueue(
+                        Submission(
+                                "/api/paiements/4/confirmer",
+                                "POST",
+                                buildJsonObject { put("request_id", "b") },
+                                optimistic = listOf(patch),
+                                screen = "/api/ui/paiements/4"
+                        )
+                )
+                val pending = queue.items().single { it.state == "pending" }
+                check(queue.patches("/api/ui/paiements/4") == listOf(patch))
+                check(queue.delete(pending.id))
+                check(queue.patches("/api/ui/paiements/4").isEmpty())
+        } finally {
+                directory.deleteRecursively()
+        }
+}
+
+private fun replayOrder() {
+        val directory = createTempDirectory("sdui-order").toFile()
+        try {
+                val queue = OfflineQueue(directory.resolve("file"))
+                for (id in listOf("a", "b", "c")) {
+                        queue.enqueue(
+                                Submission(
+                                        "/api/exemple",
+                                        "POST",
+                                        buildJsonObject { put("request_id", id) }
+                                )
+                        )
+                        Thread.sleep(20)
+                }
+                val order = mutableListOf<String>()
+                val retry =
+                        queue.replay({ item ->
+                                val id = item.values.string("request_id").orEmpty()
+                                order.add(id)
+                                if (id == "b") Reply(200, """{"ok":false,"message":"Refusée."}""")
+                                else Reply(200, """{"ok":true}""")
+                        })
+                check(!retry)
+                check(order == listOf("a", "b", "c"))
+                check(queue.pendingCount() == 1 && queue.refusedCount() == 1)
+                val refused = queue.items().single()
+                check(refused.state == "error" && refused.message == "Refusée.")
+        } finally {
+                directory.deleteRecursively()
+        }
 }
 
 private fun silentEmptyReplay() {
@@ -949,6 +1075,9 @@ fun main() {
                         "Compte des éléments refusés" to ::refusedElements,
                         "Rejeu forcé immédiat" to ::forcedReplay,
                         "Libellés de la file" to ::queueLabels,
+                        "Patchs optimistes" to ::optimisticPatches,
+                        "Patchs en file" to ::optimisticQueue,
+                        "Ordre et refus du rejeu" to ::replayOrder,
                         "Rejeu silencieux" to ::silentEmptyReplay,
                         "Préparation non décroissante" to ::preparationMonotonic
                 )

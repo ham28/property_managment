@@ -119,6 +119,7 @@ internal fun RenderForm(node: JsonObject, context: RenderContext, captures: Scre
         }
         if (errors.isNotEmpty() || captures.errors.isNotEmpty()) return
         val offline = submit.flag("offline_queue")
+        val optimistic = submit.patches()
         val payload = buildJsonObject {
             inputs.filter { it.type() !in captureTypes }.forEach { field ->
                 put(
@@ -137,7 +138,17 @@ internal fun RenderForm(node: JsonObject, context: RenderContext, captures: Scre
         scope.launch {
             try {
                 val result =
-                        context.submit(Submission(endpoint, method, payload, attachments), offline)
+                        context.submit(
+                                Submission(
+                                        endpoint,
+                                        method,
+                                        payload,
+                                        attachments,
+                                        optimistic,
+                                        context.path
+                                ),
+                                offline
+                        )
                 if (result.ok) context.drafts.clear(endpoint)
                 errors = result.errors
                 captures.errors.putAll(errors.filterKeys { it in captureKeys })

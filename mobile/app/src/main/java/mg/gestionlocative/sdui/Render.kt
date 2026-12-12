@@ -78,7 +78,8 @@ internal class RenderContext(
         val drafts: FormDrafts,
         val queued: (String, String) -> Set<String>,
         val pinForms: Boolean,
-        val viewportHeight: Dp
+        val viewportHeight: Dp,
+        val path: String
 )
 
 internal fun List<JsonObject>.formCount() = descendants().count { it.type() == "form" }
