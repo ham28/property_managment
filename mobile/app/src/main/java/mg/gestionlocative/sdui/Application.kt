@@ -25,8 +25,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import mg.gestionlocative.MainActivity
 import mg.gestionlocative.core.Http
@@ -99,6 +102,26 @@ internal fun Application(http: Http, wake: Int, signal: Int, online: Boolean) {
             withContext(Dispatchers.IO) { http.queue(current).delete(item.id) }
             refreshPending()
         }
+    }
+
+    fun correct(item: QueueItem) {
+        val current = session ?: return
+        val target = item.screen ?: return
+        val queue = runCatching { http.queue(current) }.getOrNull() ?: return
+        val values = runCatching { queue.values(item.id) }.getOrNull() ?: JsonObject(emptyMap())
+        val draft = drafts.get(item.endpoint)
+        draft.reset()
+        for ((key, element) in values) {
+            when (element) {
+                is JsonPrimitive -> element.contentOrNull?.let { draft.values[key] = it }
+                is JsonArray -> {
+                    draft.lists[key] = element.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                    draft.checks[key] = element.toSet()
+                }
+                else -> Unit
+            }
+        }
+        navigator = ArrayList(navigator + target)
     }
 
     fun back(count: Int = 1): Boolean {
@@ -321,13 +344,16 @@ internal fun Application(http: Http, wake: Int, signal: Int, online: Boolean) {
             try {
                 val reply = http.submit(submission, sendingSession)
                 val result = parseFormResult(reply.body)
-                result.copy(
-                        ok = reply.code == 200 && result.ok,
-                        token = reply.token ?: result.token
-                )
+                val ok = reply.code == 200 && result.ok
+                if (ok)
+                        runCatching {
+                            http.queue(sendingSession).discardRefused(submission.endpoint)
+                        }
+                result.copy(ok = ok, token = reply.token ?: result.token)
             } catch (unavailable: IOException) {
                 if (!offline) throw unavailable
                 http.queue(sendingSession).enqueue(submission)
+                runCatching { http.queue(sendingSession).discardRefused(submission.endpoint) }
                 enqueueTick++
                 revision++
                 FormResult(true, "Demande enregistrée hors ligne.", emptyMap(), null, null)
@@ -598,7 +624,11 @@ internal fun Application(http: Http, wake: Int, signal: Int, online: Boolean) {
                                 )
                             } else {
                                 pendingItems.forEach { item ->
-                                    PendingRow(item) { deleting = item }
+                                    PendingRow(
+                                            item,
+                                            onCorrect = { correct(item) },
+                                            onDelete = { deleting = item }
+                                    )
                                 }
                             }
                             ActionButton("Synchroniser maintenant", enabled = !syncing) {
@@ -713,7 +743,7 @@ internal fun Application(http: Http, wake: Int, signal: Int, online: Boolean) {
 }
 
 @Composable
-private fun PendingRow(item: QueueItem, onDelete: () -> Unit) {
+private fun PendingRow(item: QueueItem, onCorrect: () -> Unit, onDelete: () -> Unit) {
     Surface(
             color = MaterialTheme.colorScheme.surface,
             shape = CardShape,
@@ -739,7 +769,11 @@ private fun PendingRow(item: QueueItem, onDelete: () -> Unit) {
                         color = SecondaryText
                 )
             }
-            TextButton(onClick = onDelete) { Text("Supprimer") }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (item.state == "error" && item.screen != null)
+                        TextButton(onClick = onCorrect) { Text("Corriger") }
+                TextButton(onClick = onDelete) { Text("Supprimer") }
+            }
         }
     }
 }

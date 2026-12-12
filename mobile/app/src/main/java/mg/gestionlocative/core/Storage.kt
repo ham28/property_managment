@@ -54,7 +54,9 @@ internal data class QueueItem(
         val label: String,
         val created: Long,
         val state: String,
-        val message: String?
+        val message: String?,
+        val endpoint: String = "",
+        val screen: String? = null
 )
 
 internal fun queueLabel(endpoint: String): String =
@@ -348,15 +350,14 @@ internal class OfflineQueue(private val directory: File, private val log: (Strin
                     .mapNotNull { folder ->
                         val manifest = File(folder, "demande.json")
                         if (!manifest.isFile) return@mapNotNull null
-                        val endpoint =
+                        val json =
                                 runCatching {
-                                            Json.parseToJsonElement(manifest.readText())
-                                                    .jsonObject
-                                                    .getValue("endpoint")
-                                                    .jsonPrimitive
-                                                    .content
+                                            Json.parseToJsonElement(manifest.readText()).jsonObject
                                         }
                                         .getOrNull()
+                                        ?: return@mapNotNull null
+                        val endpoint =
+                                (json["endpoint"] as? JsonPrimitive)?.contentOrNull
                                         ?: return@mapNotNull null
                         val status =
                                 runCatching {
@@ -371,10 +372,43 @@ internal class OfflineQueue(private val directory: File, private val log: (Strin
                                         ?: folder.lastModified(),
                                 (status?.get("state") as? JsonPrimitive)?.contentOrNull
                                         ?: "pending",
-                                (status?.get("message") as? JsonPrimitive)?.contentOrNull
+                                (status?.get("message") as? JsonPrimitive)?.contentOrNull,
+                                endpoint,
+                                (json["screen"] as? JsonPrimitive)?.contentOrNull
                         )
                     }
                     .sortedBy(QueueItem::created)
+
+    @Synchronized
+    fun values(id: String): JsonObject? {
+        if (id.contains("..") || id.any { it == '/' || it == '\\' }) return null
+        val manifest = File(File(directory, id), "demande.json")
+        if (!manifest.isFile) return null
+        return runCatching {
+                    Json.parseToJsonElement(manifest.readText()).jsonObject["values"] as? JsonObject
+                }
+                .getOrNull()
+    }
+
+    @Synchronized
+    fun discardRefused(endpoint: String): Int {
+        var removed = 0
+        for (folder in directory.listFiles().orEmpty()) {
+            if (!File(folder, STATUS).isFile) continue
+            val manifest = File(folder, "demande.json")
+            if (!manifest.isFile) continue
+            val stored =
+                    runCatching {
+                                (Json.parseToJsonElement(manifest.readText()).jsonObject[
+                                                "endpoint"] as?
+                                                JsonPrimitive)
+                                        ?.contentOrNull
+                            }
+                            .getOrNull()
+            if (stored == endpoint && folder.deleteRecursively()) removed++
+        }
+        return removed
+    }
 
     @Synchronized
     fun delete(id: String): Boolean {

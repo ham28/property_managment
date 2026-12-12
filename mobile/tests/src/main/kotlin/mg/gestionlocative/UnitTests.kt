@@ -846,6 +846,120 @@ private fun refusedElements() {
         }
 }
 
+private fun refusedWithScreen() {
+        val directory = createTempDirectory("sdui-corriger").toFile()
+        try {
+                val queue = OfflineQueue(directory.resolve("file"))
+                queue.enqueue(
+                        Submission(
+                                "/api/biens/1/modifier",
+                                "PUT",
+                                buildJsonObject {
+                                        put("request_id", "a")
+                                        put("titre", "Bien A")
+                                },
+                                screen = "/api/ui/biens/1/modifier"
+                        )
+                )
+                check(!queue.replay({ Reply(400, """{"ok":false,"message":"Titre invalide."}""") }))
+                val item = queue.items().single()
+                check(item.state == "error" && item.endpoint == "/api/biens/1/modifier")
+                check(item.screen == "/api/ui/biens/1/modifier")
+                check(item.message == "Titre invalide.")
+                check(queue.values(item.id)?.get("titre") == JsonPrimitive("Bien A"))
+        } finally {
+                directory.deleteRecursively()
+        }
+}
+
+private fun refusedWithoutScreen() {
+        val directory = createTempDirectory("sdui-sans-ecran").toFile()
+        try {
+                val queue = OfflineQueue(directory.resolve("file"))
+                queue.enqueue(
+                        Submission(
+                                "/api/exemple",
+                                "POST",
+                                buildJsonObject { put("request_id", "a") }
+                        )
+                )
+                check(!queue.replay({ Reply(400, """{"ok":false,"message":"Refusée."}""") }))
+                val item = queue.items().single()
+                check(item.state == "error" && item.screen == null)
+                check(queue.delete(item.id) && queue.pendingCount() == 0)
+        } finally {
+                directory.deleteRecursively()
+        }
+}
+
+private fun discardAfterCorrection() {
+        val directory = createTempDirectory("sdui-correction").toFile()
+        try {
+                val queue = OfflineQueue(directory.resolve("file"))
+                queue.enqueue(
+                        Submission(
+                                "/api/biens/1/modifier",
+                                "PUT",
+                                buildJsonObject {
+                                        put("request_id", "a")
+                                        put("titre", "Bien A")
+                                },
+                                screen = "/api/ui/biens/1/modifier"
+                        )
+                )
+                check(!queue.replay({ Reply(400, """{"ok":false,"message":"Refusée."}""") }))
+                check(queue.refusedCount() == 1)
+                queue.enqueue(
+                        Submission(
+                                "/api/biens/1/modifier",
+                                "PUT",
+                                buildJsonObject {
+                                        put("request_id", "b")
+                                        put("titre", "Bien B")
+                                },
+                                screen = "/api/ui/biens/1/modifier"
+                        )
+                )
+                check(queue.discardRefused("/api/biens/1/modifier") == 1)
+                check(queue.refusedCount() == 0 && queue.pendingCount() == 1)
+                val kept = queue.items().single()
+                check(kept.state == "pending" && kept.endpoint == "/api/biens/1/modifier")
+                check(queue.values(kept.id)?.get("titre") == JsonPrimitive("Bien B"))
+        } finally {
+                directory.deleteRecursively()
+        }
+}
+
+private fun refusedKeptAfterNewRefusal() {
+        val directory = createTempDirectory("sdui-nouveau-refus").toFile()
+        try {
+                val queue = OfflineQueue(directory.resolve("file"))
+                queue.enqueue(
+                        Submission(
+                                "/api/exemple",
+                                "POST",
+                                buildJsonObject { put("request_id", "a") },
+                                screen = "/api/ui/exemple"
+                        )
+                )
+                check(!queue.replay({ Reply(400, """{"ok":false,"message":"Refusée."}""") }))
+                check(queue.refusedCount() == 1)
+                queue.enqueue(
+                        Submission(
+                                "/api/exemple",
+                                "POST",
+                                buildJsonObject { put("request_id", "b") },
+                                screen = "/api/ui/exemple"
+                        )
+                )
+                check(!queue.replay({ Reply(400, """{"ok":false,"message":"Encore refusée."}""") }))
+                check(queue.refusedCount() == 2)
+                check(queue.items().single { it.message == "Refusée." }.state == "error")
+        } finally {
+                directory.deleteRecursively()
+        }
+}
+
 private fun forcedReplay() {
         val directory = createTempDirectory("sdui-force").toFile()
         try {
@@ -1073,6 +1187,10 @@ fun main() {
                         "Date de chargement du cache" to ::cacheDate,
                         "Pourcentage d’exploration" to ::explorationPercent,
                         "Compte des éléments refusés" to ::refusedElements,
+                        "Refusé avec écran" to ::refusedWithScreen,
+                        "Refusé sans écran" to ::refusedWithoutScreen,
+                        "Suppression après correction" to ::discardAfterCorrection,
+                        "Conservation après nouveau refus" to ::refusedKeptAfterNewRefusal,
                         "Rejeu forcé immédiat" to ::forcedReplay,
                         "Libellés de la file" to ::queueLabels,
                         "Patchs optimistes" to ::optimisticPatches,
