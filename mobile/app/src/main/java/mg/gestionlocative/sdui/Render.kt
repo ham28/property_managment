@@ -1,6 +1,8 @@
 package mg.gestionlocative.sdui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
@@ -110,7 +112,7 @@ private fun RenderChildren(
 ) {
     elements.forEachIndexed { index, element ->
         key(index, element.type(), element.string("id"), element.string("key")) {
-            RenderElement(element, context, files)
+            RenderElement(element, context, files, index == 0)
         }
     }
 }
@@ -129,12 +131,28 @@ internal fun RenderButton(
 }
 
 @Composable
-internal fun RenderElement(node: JsonObject, context: RenderContext, files: ScreenAttachments) {
+internal fun RenderElement(
+        node: JsonObject,
+        context: RenderContext,
+        files: ScreenAttachments,
+        first: Boolean = true
+) {
     val type = MaterialTheme.typography
     when (node.type()) {
         "container" ->
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    RenderChildren(node.children(), context, files)
+                Box(
+                        Modifier.fillMaxWidth()
+                                .then(if (first) Modifier else Modifier.padding(top = 20.dp))
+                                .clip(CardShape)
+                                .background(
+                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                                )
+                                .border(1.dp, Border, CardShape)
+                                .padding(8.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        RenderChildren(node.children(), context, files)
+                    }
                 }
         "row" ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
