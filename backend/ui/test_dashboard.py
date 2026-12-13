@@ -81,6 +81,11 @@ class DashboardTests(TestCase):
     def titles(self, suffix=""):
         return [row["title"] for row in self.by_type("list", suffix)["items"]]
 
+    def pending_lot(self, lease, day):
+        due = RentDue.objects.create(lease=lease, period=f"{day:%Y-%m}", due_date=day, amount=100)
+        Payment.objects.create(rent_due=due, amount=100, method="Virement", status=Payment.Status.DECLARED,
+                               batch=uuid4(), declared_by=lease.tenant.account)
+
     def test_dashboard_totals_and_alerts(self):
         dashboard = self.get()
         self.assertEqual(dashboard["subtitle"], "Décembre 2026")
@@ -146,10 +151,44 @@ class DashboardTests(TestCase):
                                amount=300, method="Virement")
         default_card = self.by_type("list")["items"][0]
         self.assertTrue(default_card["badge"]["label"].startswith("En retard"))
-        self.assertEqual(self.titles("?filtre=valider"), ["Ana Rabe", "Bina Raja"])
+        self.assertEqual(self.titles("?filtre=valider"), ["Bina Raja", "Ana Rabe"])
         self.assertEqual(self.by_type("list", "?filtre=valider")["items"][0]["buttons"][0]["label"], "Confirmer")
         RentDue.objects.create(lease=self.delta, period="2026-10", due_date=date(2026, 10, 5), amount=100)
         self.assertEqual(self.titles("?filtre=retard"), ["Dina Rakoto", "Ana Rabe"])
+
+    def test_valider_filter_shows_one_card_per_pending_batch(self):
+        self.pending_lot(self.beta, date(2026, 10, 5))
+        self.pending_lot(self.beta, date(2026, 9, 5))
+        items = self.by_type("list", "?filtre=valider")["items"]
+        self.assertEqual([row["title"] for row in items], ["Bina Raja"] * 3)
+        self.assertEqual([row["badge"]["label"] for row in items], ["À valider"] * 3)
+        self.assertEqual(self.by_type("filters", "?filtre=valider")["options"][2]["label"], "À valider · 3")
+        self.assertTrue(all(row["action"]["target"].startswith("/api/ui/paiements/") for row in items))
+        self.assertEqual([button["label"] for button in items[0]["buttons"]], ["Confirmer", "Refuser"])
+
+        self.assertEqual(self.api.post(items[1]["buttons"][0]["action"]["then"]["endpoint"]).status_code, 200)
+        self.assertEqual(len(self.by_type("list", "?filtre=valider")["items"]), 2)
+        self.assertEqual(self.by_type("filters", "?filtre=valider")["options"][2]["label"], "À valider · 2")
+
+        fiche = self.api.get(items[0]["action"]["target"]).json()
+        accept = next(node for node in fiche["elements"] if node.get("label") == "Tout accepter")
+        self.assertEqual(self.api.post(accept["action"]["then"]["endpoint"]).status_code, 200)
+        self.assertEqual(len(self.by_type("list", "?filtre=valider")["items"]), 1)
+
+    def test_pending_batch_can_be_refused_as_a_whole(self):
+        items = self.by_type("list", "?filtre=valider")["items"]
+        self.assertEqual(len(items), 1)
+        fiche = self.api.get(items[0]["action"]["target"]).json()
+        refuse = next(node for node in fiche["elements"] if node.get("label") == "Tout refuser")
+        self.assertEqual(refuse["action"]["target"], items[0]["buttons"][1]["action"]["target"])
+        review = self.api.get(refuse["action"]["target"]).json()
+        submit = review["elements"][-1]["submit"]
+        self.assertTrue(submit["endpoint"].endswith("/refuser-tout"))
+        self.assertEqual(self.api.post(submit["endpoint"], {"reason": "Paiement non reçu"},
+                                       format="json").status_code, 200)
+        self.assertEqual(self.by_type("list", "?filtre=valider")["items"], [])
+        self.assertEqual(self.by_type("filters", "?filtre=valider")["options"][2]["label"], "À valider · 0")
+        self.assertEqual(Payment.objects.filter(status=Payment.Status.REJECTED).count(), 2)
 
     def test_recap_permissions_and_fiche_order(self):
         recap = self.get("/recapitulatif")

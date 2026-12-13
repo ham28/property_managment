@@ -78,7 +78,7 @@ def amount(dues):
     return sum(due.amount for due in dues)
 
 
-def month_statistics(dues, months, today):
+def month_statistics(dues, months, today, pending):
     by_period = defaultdict(list)
     for due in dues:
         by_period[due.period].append(due)
@@ -105,7 +105,8 @@ def month_statistics(dues, months, today):
         summary,
         {"type": "bar_chart", "title": "Taux d'encaissement", "subtitle": "6 derniers mois", "bars": bars},
         {"type": "stacked_bar", "title": "Répartition des loyers", "segments": [
-            {"label": label, "tone": tone, "value": counts[state]} for state, (label, tone, _) in STATES.items()
+            {"label": label, "tone": tone, "value": pending if state == "valider" else counts[state]}
+            for state, (label, tone, _) in STATES.items()
         ]},
     ]
 
@@ -113,12 +114,28 @@ def month_statistics(dues, months, today):
 def payment_batches(account):
     batches = defaultdict(list)
     by_due = {}
-    rows = owned_payments(account).filter(status=Payment.Status.DECLARED).select_related("rent_due")
+    rows = owned_payments(account).filter(status=Payment.Status.DECLARED).select_related(
+        "rent_due__lease__property", "rent_due__lease__tenant__account")
     for row in rows.order_by("declared_at", "pk"):
         key = row.batch or row.pk
         batches[key].append(row)
         by_due.setdefault(row.rent_due_id, key)
     return {due_id: batches[key] for due_id, key in by_due.items()}
+
+
+def pending_lots(batches):
+    lots = {}
+    for rows in batches.values():
+        lots.setdefault(rows[0].batch or rows[0].pk, rows)
+    return sorted(lots.values(), key=lambda rows: rows[0].declared_at)
+
+
+def batch_card(lot):
+    lines, buttons = payment_actions(lot)
+    lease = lot[0].rent_due.lease
+    return card(lease.tenant.account.full_name, subtitle=lease.property.name,
+                badge={"label": "À valider", "tone": "warning"},
+                lines=lines, buttons=buttons, action=navigate(f"paiements/{lot[0].pk}"))
 
 
 def tenant_rows(leases, dues, today):
@@ -142,11 +159,9 @@ def tenant_rows(leases, dues, today):
         yield lease, state, reference, late, pending
 
 
-def tenant_card(row, batches, today, *, validation=False):
-    lease, state, due, late, pending = row
+def tenant_card(row, batches, today):
+    lease, state, due, late, _ = row
     account = lease.tenant.account
-    if validation:
-        state, due = "valider", pending
     label, tone, _ = STATES[state]
     lines, buttons, action = [], None, navigate(tenant_path(lease))
     if due:
@@ -227,32 +242,33 @@ def dashboard_screen(request):
     if sort not in SORTS:
         sort = "retard"
     rows = list(tenant_rows(leases, dues, today))
+    batches = payment_batches(request.user)
+    lots = pending_lots(batches)
     counts = {
         "retard": sum(row[1] == "retard" for row in rows),
-        "valider": sum(row[4] is not None for row in rows),
+        "valider": len(lots),
     }
     filters = [("tous", "Tous"), ("retard", f"En retard · {counts['retard']}"),
                ("valider", f"À valider · {counts['valider']}"), ("payer", "À payer"), ("payes", "Payés")]
-    visible = [row for row in rows if selected == "tous" or
-               (row[4] is not None if selected == "valider" else row[1] == selected)]
 
     def sort_key(row):
-        lease, state, due, _, pending = row
+        lease, state, due, _, _ = row
         name = lease.tenant.account.full_name.casefold()
         home = lease.property.name.casefold()
-        day = (pending if selected == "valider" else due)
-        due_date = day.due_date if day else date.max
+        due_date = due.due_date if due else date.max
         key = {"retard": (state != "retard", due_date if state == "retard" else date.max),
                "nom": (name,), "bien": (home,), "echeance": (due_date,)}[sort]
         return (*key, name, home, lease.pk)
 
+    if selected == "valider":
+        cards = [batch_card(lot) for lot in lots]
+    else:
+        visible = [row for row in rows if selected == "tous" or row[1] == selected]
+        cards = [tenant_card(row, batches, today) for row in sorted(visible, key=sort_key)]
     banners = todo_alerts(request.user, leases, today)
-    batches = payment_batches(request.user)
-    cards = [tenant_card(row, batches, today, validation=selected == "valider")
-             for row in sorted(visible, key=sort_key)]
     return dashboard_page([
         *([text("À traiter", "label"), *banners] if banners else []),
-        *month_statistics(dues, months_to(today), today),
+        *month_statistics(dues, months_to(today), today, counts["valider"]),
         {"type": "filters", "options": [
             {"label": label, "target": dashboard_url(filtre=value, tri=sort), "selected": value == selected}
             for value, label in filters
