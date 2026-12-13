@@ -1,6 +1,7 @@
 from datetime import timedelta
 from io import BytesIO
 from tempfile import TemporaryDirectory
+from uuid import UUID
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
@@ -293,6 +294,23 @@ class WorkflowTests(TestCase):
         self.assertEqual(self.post(self.tenant_api, path, body).status_code, 200)
         self.assertEqual(Payment.objects.count(), 1)
         self.assertEqual(PaymentEvent.objects.count(), 1)
+
+    def test_several_months_with_request_key_are_declared_once(self):
+        others = [self.extra_due(offset) for offset in (40, 80)]
+        months = [self.due.pk, *(due.pk for due in others)]
+        key = "8c3f7b0e-0000-4000-8000-000000000002"
+        body = {"months": months, "method": "Virement", "request_id": key}
+        first = self.post(self.tenant_api, "loyers/declarer", body)
+        self.assertEqual(first.status_code, 200)
+        payments = list(Payment.objects.order_by("pk"))
+        self.assertEqual(len({payment.batch for payment in payments}), 1)
+        self.assertEqual(PaymentEvent.objects.count(), 3)
+        self.assertCountEqual([payment.request_key for payment in payments], [UUID(key), None, None])
+        second = self.post(self.tenant_api, "loyers/declarer", body)
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(second.json(), first.json())
+        self.assertEqual(Payment.objects.count(), 3)
+        self.assertEqual(PaymentEvent.objects.count(), 3)
 
     def test_request_id_replay_returns_same_response_once(self):
         payload = {"name": "Villa idempotente", "kind": Property.Kind.HOUSE, "address": "Antananarivo",

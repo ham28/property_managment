@@ -392,8 +392,9 @@ def declare(request):
             batch = uuid4()
             payments = Payment.objects.bulk_create([
                 Payment(rent_due=due, declared_by=request.user, batch=batch, amount=due.amount,
-                        method=draft.method, reference=draft.reference, proof=draft.proof.name, request_key=key)
-                for due in selected
+                        method=draft.method, reference=draft.reference, proof=draft.proof.name,
+                        request_key=key if position == 0 else None)
+                for position, due in enumerate(selected)
             ])
             PaymentEvent.objects.bulk_create([
                 PaymentEvent(payment=payment, actor=request.user, action=PaymentEvent.Action.DECLARED)
