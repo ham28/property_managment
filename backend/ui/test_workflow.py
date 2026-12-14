@@ -436,6 +436,48 @@ class WorkflowTests(TestCase):
         self.assertEqual(elements[8], {"type": "link", "label": "Voir tout l'historique",
                          "action": {"type": "navigate", "target": "/api/ui/mon-loyer/historique"}})
 
+    def second_lease(self):
+        today = localdate()
+        item = Property.objects.create(organization=self.organization, name="Second bien",
+                                       kind=Property.Kind.HOUSE, address="Antananarivo", rent_amount=700, due_day=10)
+        lease = Lease.objects.create(property=item, tenant=self.lease.tenant, landlord=self.owner,
+                                     start_date=today - timedelta(days=90), end_date=today + timedelta(days=90),
+                                     rent_amount=700, deposit_amount=700, due_day=10, status=Lease.Status.ACTIVE)
+        lease.contract_snapshot = capture_contract(lease)
+        lease.save(update_fields=["contract_snapshot"])
+        return item, lease
+
+    def test_single_lease_shows_the_property_name(self):
+        page = self.tenant_api.get("/api/ui/mon-loyer").json()
+        self.assertEqual(page["subtitle"], self.item.name)
+        self.assertFalse(any(node["type"] == "container" for node in page["elements"]))
+
+    def test_two_leases_group_months_by_property(self):
+        item, lease = self.second_lease()
+        day = self.due.due_date
+        second = RentDue.objects.create(lease=lease, period=day.strftime("%Y-%m"), due_date=day, amount=700)
+        page = self.tenant_api.get("/api/ui/mon-loyer").json()
+        blocks = [node for node in page["elements"] if node["type"] == "container"]
+        self.assertEqual(len(blocks), 2)
+        declares = {block["children"][0]["value"]: next(child["action"]["target"] for child in block["children"]
+                   if child["type"] == "button" and child["label"] == "Déclarer un paiement") for block in blocks}
+        self.assertEqual(declares, {self.item.name: f"/api/ui/loyers/{self.due.pk}/declarer",
+                                    item.name: f"/api/ui/loyers/{second.pk}/declarer"})
+        form = self.tenant_api.get(f"/api/ui/loyers/{second.pk}/declarer").json()
+        self.assertEqual(form["elements"][0]["value"], item.name)
+        self.assertEqual([option["value"] for option in next(node for node in form["elements"]
+                         if node["type"] == "form")["fields"][0]["options"]], [second.pk])
+        extras = [RentDue.objects.create(lease=lease, period=(day + timedelta(days=offset)).strftime("%Y-%m"),
+                  due_date=day + timedelta(days=offset), amount=700) for offset in (40, 80)]
+        ids = [second.pk, *(due.pk for due in extras)]
+        months = next(node for node in self.tenant_api.get(f"/api/ui/loyers/{second.pk}/declarer").json()["elements"]
+                      if node["type"] == "form")["fields"][0]["options"]
+        self.assertCountEqual([option["value"] for option in months], ids)
+        self.assertEqual(self.post(self.tenant_api, "loyers/declarer",
+                                   {"months": ids, "method": "Virement"}).status_code, 200)
+        self.assertEqual(Payment.objects.filter(rent_due__lease=lease).count(), 3)
+        self.assertFalse(Payment.objects.filter(rent_due=self.due).exists())
+
     def test_dashboard_card_opens_the_tenant_screen(self):
         day = self.due.due_date + timedelta(days=40)
         second = RentDue.objects.create(lease=self.lease, period=day.strftime("%Y-%m"), due_date=day, amount=500)

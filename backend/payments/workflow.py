@@ -19,7 +19,7 @@ from leases.models import Lease
 from organizations.access import is_tenant, owned_leases, tenant_leases
 from organizations.dossier import Status as ProfileStatus, pending_alert, tenant_profile
 from organizations.models import TenantProfile
-from ui.elements import alert, button, card, checklist, chips, field, list_, pdf_viewer, progress, text
+from ui.elements import alert, button, card, checklist, chips, container, field, list_, pdf_viewer, progress, text
 from ui.elements import link as inline_link
 from ui.format import date_fr, datetime_fr, mois_annee, mois_fr, montant
 from ui.inputs import REFERENCE, MoneyField, PatternField
@@ -99,44 +99,35 @@ def tenant_badge(due, today, *, current=False):
     return due_badge(RentDueState.PENDING) if current else {"label": "À venir", "tone": "neutral"}
 
 
-@screen("mon-loyer")
-def rent_screen(request):
-    if not is_tenant(request.user):
-        raise PermissionDenied("Cet écran est réservé aux locataires.")
-    today = current_day()
-    leases = tenant_leases(request.user)
-    prepare_dues(leases, today)
-    contract = current_contract(leases)
-    dues = list(annotated_dues(leases))
-    live_dues = [due for due in dues if due.lease.status in LIVE
-                 and (not due.lease.termination_date or due.due_date <= due.lease.termination_date)]
-    live_ids = {due.pk for due in live_dues}
+def lease_dues(dues):
+    groups = {}
+    for due in dues:
+        entry = groups.get(due.lease_id)
+        if entry is None:
+            entry = groups[due.lease_id] = [due.lease, []]
+        entry[1].append(due)
+    return list(groups.values())
+
+
+def payment_block(lease, dues, today, declare_label="J'ai payé"):
+    live = [due for due in dues if lease.status in LIVE
+            and (not lease.termination_date or due.due_date <= lease.termination_date)]
+    live_ids = {due.pk for due in live}
     unpaid = [due for due in dues if not due.paid and (due.pk in live_ids or due.due_date < today)]
     payable = [due for due in unpaid if not due.pending and due.pk in live_ids]
-    elements = [
-        alert(f"Paiement refusé · {mois_annee(due.period)}", f"Motif : {due.latest_reason}", tone="error",
-              action={**navigate(f"loyers/{due.pk}/declarer"), "label": "Déclarer à nouveau"})
-        for due in payable if rejected(due)
-    ]
-    profile = tenant_profile(request.user)
-    if profile and profile.status == ProfileStatus.PENDING:
-        elements.insert(0, pending_alert())
-    if contract and (banner := lease_alert(contract, today, request.user)):
-        elements.insert(0, banner)
-    if contract:
-        elements.extend(notice_response_controls(contract, request.user))
     current = unpaid[0] if unpaid else None
+    elements = []
     if current:
         elements.append(card(mois_annee(current.period), amount=montant(current.amount),
             lines=[f"À payer avant le {current.due_date.day} {mois_fr(current.due_date.month)}"],
             badge=tenant_badge(current, today, current=True), tone="error" if rejected(current) else None))
         if payable:
-            elements.append(link("J'ai payé", f"loyers/{payable[0].pk}/declarer"))
-    upcoming = [due for due in live_dues if due != current and (not due.paid or due.due_date >= today)]
+            elements.append(link(declare_label, f"loyers/{payable[0].pk}/declarer"))
     for due in unpaid:
         if due != current and due.pk not in live_ids:
             elements.append(card(f"{mois_annee(due.period)} · {montant(due.amount)}",
                                  badge=tenant_badge(due, today), tone="error" if rejected(due) else None))
+    upcoming = [due for due in live if due != current and (not due.paid or due.due_date >= today)]
     if upcoming:
         elements.append(text("Prochains loyers", "label"))
         for due in upcoming:
@@ -152,7 +143,44 @@ def rent_screen(request):
         ], "")])
     if any(due.paid for due in dues):
         elements.append(inline_link("Voir tout l'historique", navigate("mon-loyer/historique")))
-    return page("mon_loyer", "Mon loyer", elements, tenant=True)
+    return elements
+
+
+@screen("mon-loyer")
+def rent_screen(request):
+    if not is_tenant(request.user):
+        raise PermissionDenied("Cet écran est réservé aux locataires.")
+    today = current_day()
+    leases = tenant_leases(request.user)
+    prepare_dues(leases, today)
+    contract = current_contract(leases)
+    dues = list(annotated_dues(leases))
+    live_ids = {due.pk for due in dues if due.lease.status in LIVE
+                and (not due.lease.termination_date or due.due_date <= due.lease.termination_date)}
+    payable = [due for due in dues if not due.paid and not due.pending and due.pk in live_ids]
+    elements = [
+        alert(f"Paiement refusé · {mois_annee(due.period)}", f"Motif : {due.latest_reason}", tone="error",
+              action={**navigate(f"loyers/{due.pk}/declarer"), "label": "Déclarer à nouveau"})
+        for due in payable if rejected(due)
+    ]
+    profile = tenant_profile(request.user)
+    if profile and profile.status == ProfileStatus.PENDING:
+        elements.insert(0, pending_alert())
+    if contract and (banner := lease_alert(contract, today, request.user)):
+        elements.insert(0, banner)
+    if contract:
+        elements.extend(notice_response_controls(contract, request.user))
+    blocks = lease_dues(dues)
+    subtitle = None
+    if len(blocks) <= 1:
+        for lease, lease_dues_ in blocks:
+            elements.extend(payment_block(lease, lease_dues_, today))
+        subtitle = blocks[0][0].property.name if blocks else None
+    else:
+        for lease, lease_dues_ in blocks:
+            elements.append(container([text(lease.property.name, "subtitle"),
+                                       *payment_block(lease, lease_dues_, today, declare_label="Déclarer un paiement")]))
+    return page("mon_loyer", "Mon loyer", elements, tenant=True, subtitle=subtitle)
 
 
 def due_history(lease, *, heading=None):
@@ -216,8 +244,9 @@ def declaration_screen(request, due_id):
     payable = tenant_dues(request.user, active=True).filter(paid=False, pending=False)
     due = get_object_or_404(payable, pk=due_id)
     options = [{"value": item.pk, "label": f"{mois_annee(item.period)} · {montant(item.amount)}", "amount": item.amount}
-               for item in payable]
+               for item in payable.filter(lease=due.lease)]
     return page("declaration_paiement", "J'ai payé", [
+        text(due.lease.property.name, "subtitle"),
         photo("proof", "Preuve (facultatif)"),
         text("Le propriétaire devra confirmer votre paiement."),
         submission("declaration", [
