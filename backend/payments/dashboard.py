@@ -16,7 +16,7 @@ from ui.registry import screen
 from ui.workflow import DASHBOARD, navigate, page
 
 from .models import Payment
-from .workflow import annotated_dues, owned_payments, payment_actions, prepare_dues
+from .workflow import annotated_dues, pending_declarants, prepare_dues
 
 
 STATES = {
@@ -111,31 +111,16 @@ def month_statistics(dues, months, today, pending):
     ]
 
 
-def payment_batches(account):
-    batches = defaultdict(list)
-    by_due = {}
-    rows = owned_payments(account).filter(status=Payment.Status.DECLARED).select_related(
-        "rent_due__lease__property", "rent_due__lease__tenant__account")
-    for row in rows.order_by("declared_at", "pk"):
-        key = row.batch or row.pk
-        batches[key].append(row)
-        by_due.setdefault(row.rent_due_id, key)
-    return {due_id: batches[key] for due_id, key in by_due.items()}
+def pending_line(rows):
+    label = "1 paiement à valider" if len(rows) == 1 else f"{len(rows)} paiements à valider"
+    return f"{label} · {montant(sum(row.amount for row in rows))}"
 
 
-def pending_lots(batches):
-    lots = {}
-    for rows in batches.values():
-        lots.setdefault(rows[0].batch or rows[0].pk, rows)
-    return sorted(lots.values(), key=lambda rows: rows[0].declared_at)
-
-
-def batch_card(lot):
-    lines, buttons = payment_actions(lot)
-    lease = lot[0].rent_due.lease
+def pending_card(rows):
+    lease = rows[0].rent_due.lease
     return card(lease.tenant.account.full_name, subtitle=lease.property.name,
-                badge={"label": "À valider", "tone": "warning"},
-                lines=lines, buttons=buttons, action=navigate(f"paiements/{lot[0].pk}"))
+                badge={"label": "À valider", "tone": "warning"}, lines=[pending_line(rows)],
+                action=navigate(f"paiements/{rows[0].pk}"))
 
 
 def tenant_rows(leases, dues, today):
@@ -159,14 +144,19 @@ def tenant_rows(leases, dues, today):
         yield lease, state, reference, late, pending
 
 
-def tenant_card(row, batches, today):
+def tenant_card(row, pending, today):
     lease, state, due, late, _ = row
     account = lease.tenant.account
     label, tone, _ = STATES[state]
     lines, buttons, action = [], None, navigate(tenant_path(lease))
-    if due:
-        lines.append(f"{montant(due.amount)} · échéance le {date_fr(due.due_date)[:5]}")
-    if state == "retard":
+    waiting = pending.get(account.pk)
+    if waiting:
+        label, tone = "À valider", "warning"
+        lines.append(pending_line(waiting))
+        if state == "retard":
+            lines.append(f"{len(late)} mois en retard · {montant(amount(late))}")
+        action = navigate(f"paiements/{waiting[0].pk}")
+    elif state == "retard":
         label += f" · {(today - due.due_date).days} j"
         if len(late) > 1:
             lines = [f"{len(late)} mois en retard · {montant(amount(late))}"]
@@ -176,10 +166,8 @@ def tenant_card(row, batches, today):
             button("Appeler", {"type": "call", "phone": account.phone}, "secondary"),
             button("Relancer par SMS", {"type": "sms", "phone": account.phone, "text": message}, "secondary"),
         ]
-    elif state == "valider" and due.pk in batches:
-        details, buttons = payment_actions(batches[due.pk])
-        lines.extend(details)
-        action = navigate(f"paiements/{batches[due.pk][0].pk}")
+    elif due:
+        lines.append(f"{montant(due.amount)} · échéance le {date_fr(due.due_date)[:5]}")
     return card(account.full_name, subtitle=lease.property.name, badge={"label": label, "tone": tone},
                 lines=lines, buttons=buttons, action=action)
 
@@ -242,11 +230,10 @@ def dashboard_screen(request):
     if sort not in SORTS:
         sort = "retard"
     rows = list(tenant_rows(leases, dues, today))
-    batches = payment_batches(request.user)
-    lots = pending_lots(batches)
+    pending = pending_declarants(request.user)
     counts = {
         "retard": sum(row[1] == "retard" for row in rows),
-        "valider": len(lots),
+        "valider": len(pending),
     }
     filters = [("tous", "Tous"), ("retard", f"En retard · {counts['retard']}"),
                ("valider", f"À valider · {counts['valider']}"), ("payer", "À payer"), ("payes", "Payés")]
@@ -261,10 +248,10 @@ def dashboard_screen(request):
         return (*key, name, home, lease.pk)
 
     if selected == "valider":
-        cards = [batch_card(lot) for lot in lots]
+        cards = [pending_card(group) for group in pending.values()]
     else:
         visible = [row for row in rows if selected == "tous" or row[1] == selected]
-        cards = [tenant_card(row, batches, today) for row in sorted(visible, key=sort_key)]
+        cards = [tenant_card(row, pending, today) for row in sorted(visible, key=sort_key)]
     banners = todo_alerts(request.user, leases, today)
     return dashboard_page([
         *([text("À traiter", "label"), *banners] if banners else []),

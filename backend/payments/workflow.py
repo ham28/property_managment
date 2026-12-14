@@ -1,6 +1,7 @@
 from config.time import today as current_day
 from io import BytesIO
 import json
+from collections import defaultdict
 from uuid import UUID, uuid4
 
 from django import forms
@@ -234,6 +235,16 @@ def owned_payments(account):
     )
 
 
+def pending_declarants(account):
+    groups = defaultdict(list)
+    rows = owned_payments(account).filter(status=Payment.Status.DECLARED).select_related(
+        "rent_due__lease__property", "rent_due__lease__tenant__account",
+    ).order_by("declared_at", "pk")
+    for row in rows:
+        groups[row.declared_by_id].append(row)
+    return groups
+
+
 def batch_rows(payment):
     return Payment.objects.filter(batch=payment.batch) if payment.batch else Payment.objects.filter(pk=payment.pk)
 
@@ -252,16 +263,6 @@ def payment_summary(payments):
     return payment, period, total, lines
 
 
-def payment_actions(payments):
-    payment, period, total, lines = payment_summary(payments)
-    root = f"paiements/{payment.pk}"
-    return lines, [
-        command_button("Confirmer", f"{root}/confirmer", offline=True, message=(
-            f"Confirmer le paiement de {payment.declared_by.full_name} pour {period} ({total}) ?")),
-        link("Refuser", f"{root}/refuser", "danger_outline"),
-    ]
-
-
 def navigation_badge(account, target):
     if target == "/api/ui/mon-contrat":
         if party_leases(account).filter(status=Lease.Status.NOTICE,
@@ -271,8 +272,7 @@ def navigation_badge(account, target):
         if tenant_dues(account, active=True).filter(pending=False, paid=False, latest_status=Payment.Status.REJECTED).exists():
             return {"label": "", "tone": "error"}
     elif target == f"/api/ui/{DASHBOARD}":
-        pending = owned_payments(account).filter(status=Payment.Status.DECLARED)
-        count = pending.filter(batch__isnull=True).count() + pending.exclude(batch=None).values("batch").distinct().count()
+        count = owned_payments(account).filter(status=Payment.Status.DECLARED).values("declared_by").distinct().count()
         count += TenantProfile.objects.filter(status=TenantProfile.Status.PENDING,
             membership__organization__owner=account, membership__removed_at__isnull=True).count()
         count += Lease.objects.filter(landlord=account, status=Lease.Status.NOTICE,
@@ -291,7 +291,8 @@ def review_screen(request, payment_id):
         rows = owned_payments(request.user).filter(pk=target.pk)
         path, label = f"paiements/{target.pk}/refuser", "Refuser le paiement"
     else:
-        rows = owned_payments(request.user).filter(pk__in=batch_rows(payment), status=Payment.Status.DECLARED)
+        rows = owned_payments(request.user).filter(
+            declared_by_id=payment.declared_by_id, status=Payment.Status.DECLARED)
         if not rows.exists():
             raise Http404
         path, label = f"paiements/{payment.pk}/refuser-tout", "Refuser les mois restants"
@@ -409,6 +410,7 @@ def declare(request):
 
 def decide(account, rows, status, reason=""):
     ids = list(rows.values_list("pk", flat=True))
+    tenant_id = rows.values_list("declared_by", flat=True).first()
     owned_ids = owned_payments(account).filter(pk__in=ids).values("pk")
     allowed = Payment.objects.filter(pk__in=owned_ids, status=Payment.Status.DECLARED)
     with transaction.atomic():
@@ -419,9 +421,14 @@ def decide(account, rows, status, reason=""):
         PaymentEvent.objects.bulk_create([
             PaymentEvent(payment_id=pk, actor=account, action=status, note=reason) for pk in ids
         ])
+    message = "Paiement confirmé." if status == Payment.Status.CONFIRMED else "Paiement refusé."
+    remaining = owned_payments(account).filter(
+        declared_by_id=tenant_id, status=Payment.Status.DECLARED).order_by("rent_due__due_date", "pk").first()
+    if remaining is None:
+        return success(message, DASHBOARD)
     if status == Payment.Status.CONFIRMED:
-        return success("Paiement confirmé.", next_action={"type": "refresh"})
-    return success("Paiement refusé.", DASHBOARD)
+        return success(message, next_action={"type": "refresh"})
+    return success(message, f"paiements/{remaining.pk}")
 
 
 def rejection_reason(request):
@@ -444,6 +451,12 @@ def batch_payments(payment):
     return rows.select_related("rent_due", "decided_by").order_by("rent_due__due_date", "pk")
 
 
+def tenant_pending(account, payment):
+    return owned_payments(account).filter(
+        declared_by_id=payment.declared_by_id, status=Payment.Status.DECLARED,
+    ).select_related("rent_due", "decided_by").order_by("rent_due__due_date", "pk")
+
+
 def payment_state(payment):
     return {
         Payment.Status.CONFIRMED: ("Payé", "success"),
@@ -457,7 +470,7 @@ def payment_screen(request, payment_id):
     payment = party_payment(request.user, payment_id)
     tenant = is_tenant(request.user)
     owner = not tenant and owned_payments(request.user).filter(pk=payment.pk).exists()
-    rows = list(batch_payments(payment))
+    rows = list(tenant_pending(request.user, payment) if owner else batch_payments(payment))
     elements = [card(payment.declared_by.full_name, subtitle=payment.rent_due.lease.property.name,
         lines=[f"Déclaré le {date_fr(localdate(payment.declared_at))} · {payment.method}",
                f"Total : {montant(sum(row.amount for row in rows))}"]
@@ -520,7 +533,7 @@ def refuse_payment(request, payment_id):
 @endpoint("POST")
 def accept_batch(request, payment_id):
     payment = get_object_or_404(owned_payments(request.user), pk=payment_id)
-    return decide(request.user, batch_rows(payment).filter(status=Payment.Status.DECLARED), Payment.Status.CONFIRMED)
+    return decide(request.user, tenant_pending(request.user, payment), Payment.Status.CONFIRMED)
 
 
 @endpoint("POST")
@@ -529,7 +542,7 @@ def refuse_batch(request, payment_id):
     reason, error = rejection_reason(request)
     if error:
         return error
-    return decide(request.user, batch_rows(payment).filter(status=Payment.Status.DECLARED), Payment.Status.REJECTED, reason)
+    return decide(request.user, tenant_pending(request.user, payment), Payment.Status.REJECTED, reason)
 
 
 @endpoint("GET")

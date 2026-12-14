@@ -384,7 +384,7 @@ class WorkflowTests(TestCase):
             {"months": ids, "method": "Virement"}).json()["errors"])
         owner_page = self.owner_api.get("/api/ui/tableau-de-bord").json()
         self.assertEqual(owner_page["elements"][-1]["items"][0]["badge"]["label"], "À valider")
-        self.assertIn("2 000 Ar", owner_page["elements"][-1]["items"][0]["lines"][2])
+        self.assertIn("2 000 Ar", owner_page["elements"][-1]["items"][0]["lines"][0])
         self.assertEqual(owner_page["navigation"]["items"][0]["badge"], {"label": "1", "tone": "warning"})
         self.assertEqual(self.post(self.owner_api, f"paiements/{payments[1].pk}/rejeter",
                                   {"reason": "Preuve illisible"}).status_code, 200)
@@ -436,30 +436,22 @@ class WorkflowTests(TestCase):
         self.assertEqual(elements[8], {"type": "link", "label": "Voir tout l'historique",
                          "action": {"type": "navigate", "target": "/api/ui/mon-loyer/historique"}})
 
-    def test_confirmation_and_rejection_buttons_are_in_the_batch_card(self):
+    def test_dashboard_card_opens_the_tenant_screen(self):
         day = self.due.due_date + timedelta(days=40)
         second = RentDue.objects.create(lease=self.lease, period=day.strftime("%Y-%m"), due_date=day, amount=500)
         self.assertEqual(self.post(self.tenant_api, "loyers/declarer", {
             "months": [self.due.pk, second.pk], "method": "Virement", "reference": "AB123",
         }).status_code, 200)
         payment = Payment.objects.get(rent_due=self.due)
-        first, last = map(mois_annee, (self.due.period, second.period))
         response = self.owner_api.get("/api/ui/tableau-de-bord").json()
         self.assertFalse(any(node["type"] in {"button", "form", "container"} for node in response["elements"]))
-        batch = response["elements"][-1]["items"][0]
-        self.assertEqual(batch["type"], "card")
-        self.assertEqual((batch["title"], batch["subtitle"]), (self.tenant.full_name, self.item.name))
-        self.assertEqual(batch["lines"][1:], [f"{first} → {last} · 2 mois : {first}, {last}",
-            f"1 000 Ar · Virement · déclaré le {date_fr(localdate(payment.declared_at))[:5]}", "Référence : AB123"])
-        confirm, reject = batch["buttons"]
-        self.assertEqual((confirm["label"], confirm["variant"]), ("Confirmer", "primary"))
-        self.assertEqual(confirm["action"], {"type": "confirm",
-            "message": f"Confirmer le paiement de {self.tenant.full_name} pour {first} → {last} (1 000 Ar) ?",
-            "then": {"type": "submit", "method": "POST", "endpoint": f"/api/paiements/{payment.pk}/confirmer",
-                     "offline_queue": True}})
-        self.assertEqual((reject["label"], reject["variant"], reject["action"]["target"]),
-                         ("Refuser", "danger_outline", f"/api/ui/paiements/{payment.pk}/refuser"))
-        self.assertTrue(all(not button.get("pinned") for button in batch["buttons"]))
+        pending = response["elements"][-1]["items"][0]
+        self.assertEqual(pending["type"], "card")
+        self.assertEqual((pending["title"], pending["subtitle"]), (self.tenant.full_name, self.item.name))
+        self.assertEqual(pending["badge"]["label"], "À valider")
+        self.assertEqual(pending["lines"], ["2 paiements à valider · 1 000 Ar"])
+        self.assertNotIn("buttons", pending)
+        self.assertEqual(pending["action"]["target"], f"/api/ui/paiements/{payment.pk}")
 
     def test_shared_payment_histories(self):
         for offset, status in [(-120, Payment.Status.CONFIRMED), (-80, Payment.Status.DECLARED),
@@ -566,6 +558,39 @@ class WorkflowTests(TestCase):
         self.assertEqual(self.post(self.owner_api, f"paiements/{root.pk}/refuser-tout",
                                    {"reason": "Paiement non reçu"}).status_code, 200)
         self.assertEqual(Payment.objects.filter(status=Payment.Status.REJECTED).count(), 2)
+
+    def test_tenant_screen_groups_and_accepts_all_declarations(self):
+        dues = [self.due, self.extra_due(40), self.extra_due(80)]
+        for due in dues:
+            self.assertEqual(self.declare([due]).status_code, 200)
+        rows = [Payment.objects.get(rent_due=due) for due in dues]
+        self.assertEqual(len({row.batch for row in rows}), 3)
+        dashboard = self.owner_api.get("/api/ui/tableau-de-bord").json()
+        card = dashboard["elements"][-1]["items"][0]
+        self.assertEqual(card["badge"]["label"], "À valider")
+        self.assertEqual(card["lines"], ["3 paiements à valider · 1 500 Ar"])
+        self.assertEqual(dashboard["navigation"]["items"][0]["badge"], {"label": "1", "tone": "warning"})
+        fiche = self.owner_api.get(card["action"]["target"]).json()
+        months = [node for node in fiche["elements"] if node["type"] == "card" and "badge" in node]
+        self.assertEqual([node["badge"]["label"] for node in months], ["À valider"] * 3)
+        self.assertEqual(fiche["elements"][-2]["label"], "Tout accepter")
+        self.assertEqual(fiche["elements"][-1]["label"], "Tout refuser")
+        self.assertEqual(self.post(self.owner_api, f"paiements/{rows[0].pk}/accepter").status_code, 200)
+        self.assertEqual(Payment.objects.filter(status=Payment.Status.DECLARED).count(), 2)
+        self.assertEqual(self.post(self.owner_api, f"paiements/{rows[0].pk}/accepter-tout").status_code, 200)
+        self.assertEqual(Payment.objects.filter(status=Payment.Status.CONFIRMED).count(), 3)
+        self.assertFalse(Payment.objects.filter(status=Payment.Status.DECLARED).exists())
+
+    def test_tenant_screen_refuses_all_declarations(self):
+        dues = [self.due, self.extra_due(40), self.extra_due(80)]
+        for due in dues:
+            self.assertEqual(self.declare([due]).status_code, 200)
+        rows = [Payment.objects.get(rent_due=due) for due in dues]
+        self.assertIn("reject_reason",
+                      self.post(self.owner_api, f"paiements/{rows[0].pk}/refuser-tout").json()["errors"])
+        self.assertEqual(self.post(self.owner_api, f"paiements/{rows[0].pk}/refuser-tout",
+                                   {"reason": "Paiement non reçu"}).status_code, 200)
+        self.assertEqual(Payment.objects.filter(status=Payment.Status.REJECTED).count(), 3)
 
     def test_refusal_screen_targets_one_month_or_remaining(self):
         first, second = self.due, self.extra_due(40)
